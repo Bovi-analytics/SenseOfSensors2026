@@ -1,29 +1,4 @@
 # Databricks notebook source
-# MAGIC %md
-# MAGIC # SOS — Build the SOS24h and SOS2h datasets (one folder per farm)
-# MAGIC
-# MAGIC ```
-# MAGIC gold_volume/
-# MAGIC ├── SOS24h/  ReadMe.txt · DataDictionarySOS24h.csv
-# MAGIC │   └── Farm_X/  CowDay.csv · Lactation.csv · FarmClimateDay.csv
-# MAGIC └── SOS2h/   ReadMe.txt · DataDictionarySOS2h.csv
-# MAGIC     └── Farm_X/  Cow2h.csv · Lactation.csv · FarmClimate2h.csv
-# MAGIC ```
-# MAGIC * **SOS2h** — one row per cow per day per 2-hour bin (12 per day), built from the silver sensor series.
-# MAGIC   Duplicate readings for the same 15-minute window (two sensors on one cow) are averaged, so a bin
-# MAGIC   never holds more than 8 fifteen-minute readings.
-# MAGIC * **SOS24h** — one row per cow per day. Context, lactation and bout columns come from `GoldMaster`;
-# MAGIC   the six daily behaviour totals from 15-min data (`Daily…Min15`) are the sums of the SOS2h bins, so the
-# MAGIC   two datasets always agree (this also corrects gold's `DailyWalkingMin15`).
-# MAGIC * **One row per cow per day.** When the same cow appears under two sensor ids on one day, the more
-# MAGIC   complete row is kept and flagged (`TwoSensorIdsSameDay`).
-# MAGIC * The same `CowID` is used in both datasets. Removed everywhere: life numbers, sensor ids, farm names,
-# MAGIC   free-text notes.
-# MAGIC
-# MAGIC Reads gold + silver, writes only `SOS24h/`, `SOS2h/` and a temporary `_Staging/` (deleted at the end).
-
-# COMMAND ----------
-
 dbutils.widgets.text("Catalog", "senseofsensors_catalog")
 dbutils.widgets.text("Farms", "All")                                    # or e.g. "Farm_A,Farm_C"
 dbutils.widgets.dropdown("IdSource", "BestLifeNumberDigits", ["BestLifeNumberDigits", "AnimalIdentifier"])
@@ -73,14 +48,6 @@ def log(s=""):
     print(s)
 
 # COMMAND ----------
-# MAGIC %md
-# MAGIC ## 1 — Which column identifies an individual cow?
-# MAGIC `AnimalIdentifier` comes from the sensor system. When a farm reuses a cow number, one
-# MAGIC `AnimalIdentifier` can belong to two different cows over time (`CowNumberReused`).
-# MAGIC `BestLifeNumberDigits` is the (hashed) life number the gold pipeline resolved for each day,
-# MAGIC so it follows the actual animal.
-
-# COMMAND ----------
 
 ids = gm.select("HerdIdentifier", "AnimalIdentifier", "BestLifeNumberDigits")
 n_days      = gm.count()
@@ -95,12 +62,6 @@ life_multi  = (pairs.where(F.col("BestLifeNumberDigits").isNotNull())
 
 log(f"Cow-days in GoldMaster: {n_days:,}; without a resolved life number: {n_null_best:,} ({n_null_best/n_days:.2%})")
 log(f"Cow numbers reused by another cow: {aid_multi:,}; cows seen under more than one sensor id: {life_multi:,}")
-
-# COMMAND ----------
-# MAGIC %md
-# MAGIC ## 2 — CowID, and one row per cow per day
-# MAGIC `CowID` is the pseudonymised ID that silver and gold already carry (see the private anonymisation step
-# MAGIC in the silver notebooks); no real life numbers or sensor IDs reach the export.
 
 # COMMAND ----------
 
@@ -133,9 +94,6 @@ log("Same cow under two sensor ids on one day: kept the more complete row, dropp
     + (", ".join(f"{r[0]} {r[1]:,}" for r in dropped) if dropped else "none"))
 
 # COMMAND ----------
-# MAGIC %md ## 3 — Column groups (what goes where, what is removed)
-
-# COMMAND ----------
 
 DROP_ID = {"AnimalIdentifier", "BestLifeNumberDigits", "RefAnimalIdentifier", "LifeNumber", "LifeNumberDigits",
            "SensorAnimalIdentifier", "SensorLifeNumber", "SensorLifeNumberDigits", "SensorLifeNumbers",
@@ -148,7 +106,7 @@ NEVER_EXPORT = DROP_ID | DROP_TEXT | DROP_PIPE
 def present(cols, df):
     return [c for c in cols if c in df.columns]
 
-LACT_CTX = ["Parity", "LactationStart", "LactationEnd", "LactationLengthDays", "LactationEndSource", "CalvingSeason"]
+LACT_CTX = ["Parity", "LactationStart", "LactationEnd", "LactationLengthDays", "LactationEndSource", "CalvingSeason", "LactationSource"]
 DAY_CTX  = ["DaysInMilk", "LactationPhase", "PreCalvingWeek", "DayRelCalving"]
 QC       = ["HasRefData", "JoinMethod", "CowNumberReused", "IdentityConflict", "TwoSensorIdsSameDay",
             "DuplicateReadings15min"]
@@ -171,9 +129,6 @@ print(f"CowDay columns    ({len(COW_DAY_COLS)}): {COW_DAY_COLS}")
 print(f"Lactation columns from GoldMaster ({len(LACT_LEVEL)}): {LACT_LEVEL}")
 print(f"Climate columns   ({len(THI_COLS)}): {THI_COLS}")
 print(f"Removed everywhere: {sorted(c for c in NEVER_EXPORT if c in gm.columns)}")
-
-# COMMAND ----------
-# MAGIC %md ## 4 — Writers, data dictionary and safety checks
 
 # COMMAND ----------
 
@@ -251,6 +206,7 @@ DESC = {
     "PostureReadings15min": ("count", "15-min windows with a lying reading in this bin (8 = complete)"),
     "ActivityReadings15min": ("count", "15-min windows with an eating reading in this bin (8 = complete)"),
     "HourlyReadingsCount": ("count", "Hourly climate readings in this period"),
+    "LactationSource": ("", "Source of the calving date: ClinicalCohort (reference data with clinical records) or HerdCalendar (farm calendar only; clinical columns empty)"),
 }
 
 def describe_col(c):
@@ -320,9 +276,6 @@ def write_readme(root, title, files_note, extra):
     dbutils.fs.put(f"{root}/ReadMe.txt", txt, overwrite=True)
 
 # COMMAND ----------
-# MAGIC %md ## 5 — Lactation table (shared by SOS24h and SOS2h)
-
-# COMMAND ----------
 
 KEYS = ["HerdIdentifier", "CowID", "LactationStart"]
 bool_cols = {f.name for f in gm_id.schema.fields if f.dataType.typeName() == "boolean"}
@@ -331,7 +284,7 @@ lact = (gm_id.where(F.col("LactationStart").isNotNull())
              .groupBy(*KEYS)
              .agg(*[(F.max(c) if c in bool_cols else F.first(c, ignorenulls=True)).alias(c)
                     for c in present(["Parity", "LactationEnd", "LactationLengthDays", "LactationEndSource",
-                                      "CalvingSeason"], gm_id) + LACT_LEVEL],
+                                      "CalvingSeason", "LactationSource"], gm_id) + LACT_LEVEL],
                   F.first("AnimalIdentifier", ignorenulls=True).alias("_aid"),
                   F.first("RefAnimalIdentifier", ignorenulls=True).alias("_rid")))
 
@@ -360,13 +313,6 @@ for name, ref in REF_TABLES.items():
 lact = lact.drop("_aid", "_rid").cache()
 dup_lact = lact.groupBy(*KEYS).count().where("count > 1").count()
 log(f"Lactations: {lact.count():,}; duplicates on (farm, CowID, LactationStart): {dup_lact}")
-
-# COMMAND ----------
-# MAGIC %md
-# MAGIC ## 6 — Calibrate units and timestamp convention of the sensor series
-# MAGIC A reading's timestamp can mark the **start** of its window (00:00 = 00:00–00:15) or the **end**
-# MAGIC (00:00 = 23:45–00:00). Both are tried on a sample of cows and compared with gold's daily totals and
-# MAGIC with the device's own daily totals. The same comparison detects minutes vs seconds.
 
 # COMMAND ----------
 
@@ -479,14 +425,6 @@ ssample.unpersist()
 log("Chosen: " + ", ".join(f"{t}={CONV[t]}/x{SCALE[t]:.4g}" for t in TYPES))
 
 # COMMAND ----------
-# MAGIC %md
-# MAGIC ## 7 — Build the 2-hour bins
-# MAGIC Every reading is assigned to its 15-min window (2-h window for the 2-h series). When a window has more
-# MAGIC than one reading — two sensors on the same cow at the same time — the readings are **averaged**, so
-# MAGIC each window counts once. Bins are then summed per cow, day and 2-h block, on a full grid of 12 bins
-# MAGIC for every cow-day in SOS24h. Staged once, then split per farm.
-
-# COMMAND ----------
 
 end_types = [t for t in TYPES if CONV[t] == "End"]
 eff = (F.when(F.col("ObservationType").isin(end_types), F.col("EventDate") - F.expr("INTERVAL 1 MINUTE"))
@@ -544,10 +482,6 @@ clim2h = (thi_hr.where(F.col("HerdIdentifier").isin(FARMS))
                      F.count("*").alias("HourlyReadingsCount")))
 
 # COMMAND ----------
-# MAGIC %md
-# MAGIC ## 8 — SOS24h: daily rows, with the 15-min daily totals taken from the bins
-
-# COMMAND ----------
 
 daily_bins = (cow2h.groupBy("HerdIdentifier", "CowID", "EventDay")
                    .agg(*[F.sum(src).alias(dst) for dst, src in RECOMPUTED.items() if src in cow2h.columns]))
@@ -568,12 +502,6 @@ for farm in FARMS:
     n3 = write_single(clim24.where(F.col("HerdIdentifier") == farm), f"{d}/FarmClimateDay{EXT}", ["EventDay"])
     sizes24.append(f"  {farm}: CowDay {n1/1e6:,.1f} MB · Lactation {n2/1e6:,.1f} MB · FarmClimateDay {n3/1e6:,.1f} MB")
     print(sizes24[-1])
-
-# COMMAND ----------
-# MAGIC %md
-# MAGIC ## 9 — Validation, SOS2h files, ReadMe files, clean up
-# MAGIC Independent checks: on days with all 96 readings, lying + standing + walking and eating + ruminating +
-# MAGIC inactive should each add up to 1,440 minutes. Also reported: how many days differ from gold's totals.
 
 # COMMAND ----------
 

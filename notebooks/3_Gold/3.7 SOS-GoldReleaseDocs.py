@@ -1,16 +1,8 @@
 # Databricks notebook source
-# MAGIC %md
-# MAGIC # SOS — release documentation for SOS24h and SOS2h
-# MAGIC Run after `3.5` (export) and `3.6` (milk). Changes only the two documentation files of each dataset:
-# MAGIC
-# MAGIC * `ReadMe.txt` — adds a "Licence, citation and contact" section at the top (replaced on re-run).
-# MAGIC * `DataDictionary….csv` — fills **empty** units and descriptions from the list below. Existing text is never
-# MAGIC   overwritten. Columns that are still empty afterwards are printed, so they can be added to `FILL`.
-# MAGIC
-# MAGIC The data files themselves are not touched.
-
-# COMMAND ----------
-
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 dbutils.widgets.text("Catalog", "senseofsensors_catalog")
 dbutils.widgets.text("DatasetDoi", "")      # fill in once Frontiers assigns one
 CATALOG = dbutils.widgets.get("Catalog")
@@ -19,10 +11,6 @@ GOLD    = f"/Volumes/{CATALOG}/gold/gold_volume"
 REPO    = "https://github.com/Bovi-analytics/SenseOfSensors2026"
 
 from pyspark.sql import functions as F
-
-# COMMAND ----------
-
-# MAGIC %md ## 1 — Licence, citation and contact in ReadMe.txt
 
 # COMMAND ----------
 
@@ -61,10 +49,6 @@ def add_block(path):
 
 for ds in ["SOS24h", "SOS2h"]:
     add_block(f"{GOLD}/{ds}/ReadMe.txt")
-
-# COMMAND ----------
-
-# MAGIC %md ## 2 — Fill empty units and descriptions in the data dictionaries
 
 # COMMAND ----------
 
@@ -144,3 +128,25 @@ import pandas as pd
 left = pd.concat(left)
 print("\nColumns still without a description (send this list to add them to FILL):")
 print(left.to_string(index=False) if len(left) else "  none")
+
+# COMMAND ----------
+
+d = spark.read.option("header", True).csv("/Volumes/senseofsensors_catalog/gold/gold_volume/SOS24h/Farm_A/CowDay.csv")
+display(d.select("EventDay", "DailyLyingMin15", "LyingSummary", "DailyStandingMin15", "StandingSummary")
+         .where("LyingSummary is not null").limit(10))
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+d = spark.read.option("header", True).csv("/Volumes/senseofsensors_catalog/gold/gold_volume/SOS24h/Farm_A/CowDay.csv")
+both = (d.select(F.col("DailyLyingMin15").cast("double").alias("lying15"),
+                 F.col("LyingSummary").cast("double").alias("summary"))
+         .where("lying15 is not null and summary is not null"))
+display(both.agg(F.count("*").alias("days_with_both"),
+                 F.round(F.expr("percentile(summary, 0.5)"), 1).alias("median_summary"),
+                 F.round(F.expr("percentile(lying15, 0.5)"), 1).alias("median_lying15"),
+                 F.round(F.expr("percentile(summary / lying15, 0.5)"), 3).alias("median_ratio"),
+                 F.round(F.corr("summary", "lying15"), 2).alias("correlation")))
+display(d.select(F.col("LyingSummary").cast("double").alias("summary"))
+         .where("summary is not null")
+         .agg(F.count("*").alias("days"), F.min("summary"), F.expr("percentile(summary, 0.5)").alias("median"), F.max("summary")))

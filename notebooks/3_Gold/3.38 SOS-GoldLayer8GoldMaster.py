@@ -384,6 +384,125 @@ print(f"Negative DIM rows: {gold_master.where(F.col('DaysInMilk') < 0).count():,
 
 # COMMAND ----------
 
+# New column LactationSource = "ClinicalCohort" or "HerdCalendar".
+
+from pyspark.sql import functions as F, Window as W
+
+def _digits(c):
+    d = F.regexp_replace(c, r"\D", "")
+    return F.when(d == "", None).otherwise(d)
+
+_cal = spark.table(f"{CATALOG}.silver.calendardata")
+_cal_ln = F.coalesce(F.col("AttributeMap").getItem("Life number"), F.col("AttributeMap").getItem("Lifenumber2"))
+_cal = (_cal.select(F.trim(F.col("HerdIdentifier").cast("string")).alias("Herd"),
+                    _digits(_cal_ln).alias("LN"),
+                    F.to_date("EventDate").alias("D"),
+                    "ObservationType")
+            .where(F.col("LN").isNotNull() & F.col("D").isNotNull()))
+
+# Cohort calvings (with their parity) and calendar calvings
+_coh = (lw.select(F.trim(F.col("HerdIdentifier").cast("string")).alias("Herd"),
+                  F.col("LifeNumberDigits").alias("LN"),
+                  F.to_date("LactationStart").alias("D"),
+                  F.col("Parity").cast("int").alias("CohortParity"))
+          .where(F.col("LN").isNotNull()).dropDuplicates(["Herd", "LN", "D"]))
+_calv = _cal.where(F.col("ObservationType") == "CalvingEvent").select("Herd", "LN", "D").distinct()
+
+# A calendar calving within 60 days of a cohort calving is the same calving: the cohort date wins
+_k = _coh.select("Herd", "LN", F.col("D").alias("KD"))
+_same = (_calv.join(_k, ["Herd", "LN"])
+              .where(F.abs(F.datediff("D", "KD")) <= 250).select("Herd", "LN", "D").distinct())
+_calv = _calv.join(_same, ["Herd", "LN", "D"], "left_anti")
+
+# Calendar calvings less than 60 days apart are one calving (keep the first)
+_wc = W.partitionBy("Herd", "LN").orderBy("D")
+_calv = (_calv.withColumn("_prev", F.lag("D").over(_wc))
+              .where(F.col("_prev").isNull() | (F.datediff("D", "_prev") > 250)).drop("_prev"))
+
+# All calvings per cow; parity of calendar calvings counted from the nearest cohort lactation
+_all = (_coh.withColumn("Src", F.lit("ClinicalCohort"))
+            .unionByName(_calv.withColumn("CohortParity", F.lit(None).cast("int"))
+                              .withColumn("Src", F.lit("HerdCalendar"))))
+_all = (_all.withColumn("_idx", F.row_number().over(_wc))
+            .withColumn("_off", F.col("CohortParity") - F.col("_idx"))
+            .withColumn("_offPrev", F.last("_off", True).over(_wc.rowsBetween(W.unboundedPreceding, 0)))
+            .withColumn("_offNext", F.first("_off", True).over(_wc.rowsBetween(0, W.unboundedFollowing)))
+            .withColumn("ParityFill", F.col("_idx") + F.coalesce("_offPrev", "_offNext"))
+            .withColumn("ParityFill", F.when(F.col("ParityFill") >= 1, F.col("ParityFill")))
+            .withColumn("NextCalving", F.lead("D").over(_wc)))
+
+# Calendar lactation windows: end = latest dry-off before the next calving, else next calving, else +365 days
+_dry = _cal.where(F.col("ObservationType") == "DryoffEvent").select("Herd", "LN", F.col("D").alias("Dry"))
+_win = (_all.where(F.col("Src") == "HerdCalendar")
+            .withColumn("EndEst", F.coalesce("NextCalving", F.date_add("D", 365)))
+            .alias("w")
+            .join(_dry.alias("d"),
+                  (F.col("w.Herd") == F.col("d.Herd")) & (F.col("w.LN") == F.col("d.LN")) &
+                  (F.col("d.Dry") >= F.col("w.D")) & (F.col("d.Dry") <= F.col("w.EndEst")), "left")
+            .groupBy("w.Herd", "w.LN", "w.D", "w.EndEst", "w.ParityFill")
+            .agg(F.max("d.Dry").alias("Dry"))
+            .select(F.col("Herd").alias("_Herd"), F.col("LN").alias("_LN"), F.col("D").alias("_Start"),
+                    F.coalesce("Dry", "EndEst").alias("_End"),
+                    F.when(F.col("Dry").isNotNull(), "DryoffEvent").otherwise("Estimated").alias("_EndSrc"),
+                    F.col("ParityFill").alias("_Parity")))
+
+print(f"Calendar calvings used (outside the cohort): {_win.count():,}")
+
+# Fill only the cow-days without a cohort lactation
+_types = dict(gold_master.dtypes)
+_cols = gold_master.columns
+_matched = gold_master.where(F.col("LactationStart").isNotNull()).withColumn("LactationSource", F.lit("ClinicalCohort"))
+_unm = gold_master.where(F.col("LactationStart").isNull())
+
+_wd = W.partitionBy("HerdIdentifier", "AnimalIdentifier", "EventDay").orderBy(
+    F.abs(F.datediff("EventDay", "_Start")).asc_nulls_last())
+_f = (_unm.join(_win,
+                (F.trim(F.col("HerdIdentifier").cast("string")) == F.col("_Herd")) &
+                (F.col("BestLifeNumberDigits") == F.col("_LN")) &
+                (F.col("EventDay") >= F.date_add(F.col("_Start"), -21)) &
+                (F.col("EventDay") <= F.col("_End")), "left")
+          .withColumn("_r", F.row_number().over(_wd)).where("_r = 1").drop("_r"))
+
+_dim = F.datediff("EventDay", "_Start")
+_fill = {
+    "LactationStart":      F.col("_Start"),
+    "LactationEnd":        F.col("_End"),
+    "LactationLengthDays": F.datediff("_End", "_Start"),
+    "LactationEndSource":  F.col("_EndSrc"),
+    "Parity":              F.col("_Parity"),
+    "DaysInMilk":          _dim,
+    "LactationPhase":      (F.when(F.col("_Start").isNull(), None)
+                             .when(_dim < 0, "PreCalving").when(_dim <= 21, "EarlyTransition")
+                             .when(_dim <= 60, "EarlyLactation").when(_dim <= 150, "MidLactation")
+                             .when(_dim <= 305, "LateLactation").otherwise("Extended")),
+    "PreCalvingWeek":      (F.when(_dim.between(-7, -1), "Week1Before").when(_dim.between(-14, -8), "Week2Before")
+                             .when(_dim.between(-21, -15), "Week3Before").when(_dim.between(-28, -22), "Week4Before")),
+    "CalvingSeason":       (F.when(F.col("_Start").isNull(), None)
+                             .when(F.month("_Start").isin(12, 1, 2), "Winter").when(F.month("_Start").isin(3, 4, 5), "Spring")
+                             .when(F.month("_Start").isin(6, 7, 8), "Summer").otherwise("Autumn")),
+}
+for c, expr in _fill.items():
+    _f = _f.withColumn(c, expr.cast(_types[c]))
+_f = (_f.withColumn("LactationSource", F.when(F.col("_Start").isNotNull(), F.lit("HerdCalendar")))
+        .select(*_cols, "LactationSource"))
+
+_before = gold_master.count()
+gold_master = _matched.select(*_cols, "LactationSource").unionByName(_f)
+_after = gold_master.count()
+assert _after == _before, f"Row count changed: {_before:,} -> {_after:,}"
+
+print(f"Rows: {_after:,} (unchanged)")
+display(gold_master.groupBy(F.year("EventDay").alias("Year"))
+        .agg(F.count("*").alias("CowDays"),
+             F.round(F.count("DaysInMilk") / F.count("*") * 100, 1).alias("PctWithDIM"),
+             F.round(F.sum((F.col("LactationSource") == "HerdCalendar").cast("int")) / F.count("*") * 100, 1)
+              .alias("PctFromCalendar"))
+        .orderBy("Year"))
+display(gold_master.where(F.col("LactationSource") == "HerdCalendar")
+        .groupBy("Parity").count().orderBy("Parity"))
+
+# COMMAND ----------
+
 total = gold_master.count()
 
 print("=" * 55)
@@ -621,3 +740,27 @@ print(f"Total rows: {gm.count():,}")  # should still be 2,530,267
     .orderBy("HerdIdentifier")
     .show()
 )
+
+# COMMAND ----------
+
+gm = spark.read.format("delta").load(f"{GOLD_VOLUME}/GoldMaster")
+print(f"GoldMaster rows written: {gm.count():,}")
+
+print("Lactation source of cow-days:")
+display(gm.groupBy("LactationSource").count().orderBy("LactationSource"))
+
+print("Cows per parity (calendar lactations), to confirm high parities are a few old cows:")
+display(gm.where(F.col("LactationSource") == "HerdCalendar")
+          .groupBy("Parity").agg(F.countDistinct("HerdIdentifier", "BestLifeNumberDigits").alias("Cows"),
+                                 F.count("*").alias("CowDays")).orderBy("Parity"))
+
+print("Highest cohort parities (anchor for the calendar count):")
+display(lw.groupBy("Parity").count().orderBy(F.col("Parity").cast("int").desc()).limit(5))
+
+print("Lactation phase:")
+display(gm.groupBy("LactationPhase").count().orderBy("LactationPhase"))
+
+print("Days in milk:")
+display(gm.where(F.col("DaysInMilk").isNotNull()).select(
+    F.min("DaysInMilk").alias("Min"), F.percentile_approx("DaysInMilk", 0.5).alias("Median"),
+    F.percentile_approx("DaysInMilk", 0.99).alias("P99"), F.max("DaysInMilk").alias("Max")))

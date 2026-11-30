@@ -827,7 +827,7 @@ nav a {{ white-space: nowrap; }}
           <div class="hero-stat-lbl">Cow-lactation records</div>
         </div>
         <div class="hero-stat">
-          <div class="hero-stat-val">158</div>
+          <div class="hero-stat-val">159</div>
           <div class="hero-stat-lbl">Analysis columns in GoldMaster</div>
         </div>
       </div>
@@ -987,7 +987,7 @@ nav a {{ white-space: nowrap; }}
  
   <div id="beh-precalv" class="tab-panel">
     <div class="validated-banner">
-      ✓ Validated against van Leerdam et al. (2022) — all four key findings replicated
+      ✓ Validated against van Leerdam et al. (2024) — all four key findings replicated
     </div>
     <div class="controls">
       <label>Behaviour:</label>
@@ -1190,7 +1190,7 @@ nav a {{ white-space: nowrap; }}
   <div class="section-eyebrow">Research Applications</div>
   <div class="section-title">Published Findings & Future Directions</div>
   <p class="section-desc">
-    GoldMaster provides a single 158-column analysis-ready table. Any research question
+    GoldMaster provides a single 159-column analysis-ready table. Any research question
     combining behaviour, clinical outcomes, heat stress, and reproductive performance
     can be answered directly without additional joins.
   </p>
@@ -1217,6 +1217,11 @@ nav a {{ white-space: nowrap; }}
         <div class="paper-title">A predictive model for hypocalcaemia in dairy cows utilizing behavioural sensor data</div>
         <div class="paper-meta">van Leerdam et al. — Computers and Electronics in Agriculture, 2024</div>
         <div class="paper-finding">Predicting (sub)clinical hypocalcaemia from sensor-based behaviour</div>
+        <div class="paper-card">
+        <div class="paper-title">Associations between body condition score, locomotion score, and sensor-based time budgets of dairy cattle during the dry period and early lactation</div>
+        <div class="paper-meta">Hut, Hostens, Beijaard, van Eerdenburg, Hulsen, Hooijer, Stassen &amp; Nielen — Journal of Dairy Science 104(4), 2021 · doi:10.3168/jds.2020-19200</div>
+        <div class="paper-finding">Lameness and body condition change linked to lower eating time in the dry period and early lactation</div>
+      </div>
       </div>
  
       <div style="font-size:0.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin:1.5rem 0 0.75rem">Future Research Directions</div>
@@ -1328,7 +1333,7 @@ nav a {{ white-space: nowrap; }}
       </div>
       <div class="step">
         <div class="step-num" style="background:var(--amber)">4</div>
-        <div><div class="step-title">158-column GoldMaster join</div>
+        <div><div class="step-title">159-column GoldMaster join</div>
         <div class="step-desc">All 7 gold tables joined via left joins — no data dropped. DaysInMilk, LactationPhase, CalvingSeason, PreCalvingWeek derived columns added.</div></div>
       </div>
     </div>
