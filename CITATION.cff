@@ -1,8 +1,10 @@
 cff-version: 1.2.0
-message: "If you use this code or the SenseOfSensors data, please cite the dataset publication and the original SenseOfSensors study (Hut et al., 2022, PLOS ONE)."
-title: "SenseOfSensors: Bronze-Silver-Gold pipeline and the SOS24h / SOS2h dairy cow sensor datasets"
+message: "If you use the SenseOfSensors data, please cite the dataset as below and the original SenseOfSensors study (Hut et al., 2022, PLOS ONE). If you use only the code, you can cite this repository."
+title: "SenseOfSensors: Bronze-Silver-Gold pipeline for the SOS24h / SOS2h dairy cow sensor datasets"
 type: software
-authors:
+version: "1.0"
+date-released: "2026-12-01"
+authors: &authors
   - family-names: "Mallikarjuna"
     given-names: "Lipika"
   - family-names: "Hostens"
@@ -21,9 +23,7 @@ authors:
     given-names: "Arnold"
 repository-code: "https://github.com/Bovi-analytics/SenseOfSensors2026"
 url: "https://bovi-analytics.github.io/SenseOfSensors2026/"
-license:
-  - MIT
-  - CC-BY-4.0
+license: MIT
 keywords:
   - "dairy cows"
   - "precision livestock farming"
@@ -32,3 +32,12 @@ keywords:
   - "time budgets"
   - "milk yield"
   - "open data"
+preferred-citation:
+  type: data
+  title: "SenseOfSensors SOS24h and SOS2h: daily and 2-hourly leg- and neck-sensor behaviour, health, reproduction, climate and milk records of dairy cows on 8 commercial farms"
+  authors: *authors
+  version: "1.0"
+  year: 2026
+  license: CC-BY-4.0
+  url: "https://github.com/Bovi-analytics/SenseOfSensors2026"
+  repository: "https://bovi-analytics.github.io/SenseOfSensors2026/"
