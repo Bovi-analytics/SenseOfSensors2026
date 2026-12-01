@@ -4,7 +4,7 @@ title: "SenseOfSensors: Bronze-Silver-Gold pipeline for the SOS24h / SOS2h dairy
 type: software
 version: "1.0"
 date-released: "2026-12-01"
-authors: &authors
+authors:
   - family-names: "Mallikarjuna"
     given-names: "Lipika"
   - family-names: "Hostens"
@@ -35,9 +35,25 @@ keywords:
 preferred-citation:
   type: data
   title: "SenseOfSensors SOS24h and SOS2h: daily and 2-hourly leg- and neck-sensor behaviour, health, reproduction, climate and milk records of dairy cows on 8 commercial farms"
-  authors: *authors
+  authors:
+    - family-names: "Mallikarjuna"
+      given-names: "Lipika"
+    - family-names: "Hostens"
+      given-names: "Miel"
+    - family-names: "Hut"
+      given-names: "Peter R."
+    - family-names: "Stassen"
+      given-names: "Elsbeth"
+    - family-names: "Nielen"
+      given-names: "Mirjam"
+    - family-names: "Koop"
+      given-names: "Gerrit"
+    - family-names: "Hulsen"
+      given-names: "Jan"
+    - family-names: "Harbers"
+      given-names: "Arnold"
   version: "1.0"
   year: 2026
   license: CC-BY-4.0
   url: "https://github.com/Bovi-analytics/SenseOfSensors2026"
-  repository: "https://bovi-analytics.github.io/SenseOfSensors2026/"
+  repository-code: "https://github.com/Bovi-analytics/SenseOfSensors2026"
