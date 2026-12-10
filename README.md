@@ -2,7 +2,7 @@
 
 **Institutions:** Utrecht University · Cornell University  
 **Domain:** Precision dairy farming analytics  
-**Data period:** 2016–2021 (re-hosted 2026)  
+**Data period:** sensor data 2016–2020; milk recording 2015–2018 (re-hosted 2026)  
 **Scale:** ~1.2 billion leg- and neck-sensor readings from 8 commercial dairy farms, plus daily milk recording
 
 **Project page:** <https://bovi-analytics.github.io/SenseOfSensors2026/>  
@@ -48,7 +48,7 @@ The data files are not stored in this repository. They are released in two place
 
 | Where | What | Status |
 |---|---|---|
-| **bovidaeta** (Bovi-Analytics open data format) | SOS24h as `bovidaeta_catalog.senseofsensors_gold_sos24h`; SOS2h to follow | Being published — link added here when live |
+| **bovidaeta** (Bovi-Analytics open data format) | SOS24h as `bovidaeta_catalog.senseofsensors_gold_sos24h`; SOS2h as `bovidaeta_catalog.senseofsensors_gold_sos2h` | Published (December 2026) — contact Bovi-Analytics for access |
 | **Frontiers in Animal Science** (FAIR² Data Article) | SOS24h with a peer-reviewed data article and DOI | In preparation — DOI added here on publication |
 
 **Notes on the bovidaeta version**
@@ -58,7 +58,13 @@ The data files are not stored in this repository. They are released in two place
   calves, because the source does not say which calf they refer to.
 - Blood calcium and BHBA are LabMeasurement events; health conditions (including those from the farm notes)
   are Diagnosis events. A few farm notes that only repeat another event (for example "calved") are not converted.
-- Milk recording exists for 3 farms only (days 0–105 of each lactation, 2015–2018).
+- Milk recording exists for 3 farms only (days 0–105 of each lactation, 2015–2018). It is in the SOS24h table only.
+- Every lactation is a Calving event: the 1,630 clinical-cohort lactations and the lactations taken from the
+  herd calendar (5,945 in total).
+- Parity is not stored in bovidaeta; it is derived from the recorded calvings and can be lower than the
+  recorded parity for cows that calved before the data begin. Use `Parity` in Lactation.csv for the recorded value.
+- Body condition and locomotion scores from the start of the dry period become events only when the dry-off
+  date is known; all scores are in Lactation.csv.
 
 ---
 

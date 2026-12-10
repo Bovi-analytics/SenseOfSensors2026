@@ -129,22 +129,8 @@ print(f" precalving: {len(precalving)} rows")
 # COMMAND ----------
 
 ## CELL 2f — Clinical rates
-
-clinical_rates = (lw
-    .groupBy("HerdIdentifier")
-    .agg(
-        F.count("*").alias("Total"),
-        F.sum(F.when(F.col("SubclinicalKetosis")      == True, 1).otherwise(0)).alias("Ketosis"),
-        F.sum(F.when(F.col("SubclinicalHypocalcaemia") == True, 1).otherwise(0)).alias("Hypocalcaemia"),
-        F.sum(F.when(F.col("DifficultCalving")         == True, 1).otherwise(0)).alias("DifficultCalving"),
-        F.sum(F.when(F.col("RetainedPlacenta")         == True, 1).otherwise(0)).alias("RetainedPlacenta"),
-    )
-    .toPandas())
-clinical_rates["KetosisRate"]       = (clinical_rates["Ketosis"]       / clinical_rates["Total"] * 100).round(1)
-clinical_rates["HypocalcaemiaRate"] = (clinical_rates["Hypocalcaemia"] / clinical_rates["Total"] * 100).round(1)
-clinical_rates["DifficultRate"]     = (clinical_rates["DifficultCalving"] / clinical_rates["Total"] * 100).round(1)
-clinical_rates["RetainedRate"]      = (clinical_rates["RetainedPlacenta"] / clinical_rates["Total"] * 100).round(1)
-print(f" clinical_rates: {len(clinical_rates)} farms")
+# Computed in CELL 2k from the released Lactation.csv (clinical-cohort lactations), so the page
+# shows the same numbers as the data people download.
 
 # COMMAND ----------
 
@@ -270,6 +256,148 @@ print(f" milk: {'included — ' + str(milk_stats) if HAS_MILK else 'no DailyMilk
 
 # COMMAND ----------
 
+## CELL 2k — Release numbers (from the SOS24h export) and every other number shown on the page
+from functools import reduce
+
+EXPORT_24H = f"{GOLD_VOLUME}/SOS24h"
+def _read_export(name):
+    return (spark.read.option("header", True).csv(f"{EXPORT_24H}/*/{name}.csv")
+            .withColumn("Farm", F.regexp_extract(F.col("_metadata.file_path"), r"/(Farm_[A-H])/", 1)))
+
+def _filled(c):
+    return F.col(c).isNotNull() & (F.col(c) != "")
+
+rel_cd = _read_export("CowDay")
+rel_lc = _read_export("Lactation")
+_beh_cols = [c for c in rel_cd.columns if c.startswith("Daily")] + ["LyingBouts"]
+_has_beh = reduce(lambda a, b: a | b, [_filled(c) for c in _beh_cols])
+
+rel = {
+    "cows":        rel_cd.select("Farm", "CowID").distinct().count(),
+    "cowdays":     rel_cd.count(),
+    "cowdays_beh": rel_cd.where(_has_beh).count(),
+    "cowdays_dim": rel_cd.where(_filled("DaysInMilk")).count(),
+    "lact":        rel_lc.count(),
+    "lact_cohort": rel_lc.where(F.col("LactationSource") == "ClinicalCohort").count(),
+}
+rel["lact_calendar"] = rel["lact"] - rel["lact_cohort"]
+rel["beh_pct"] = round(100 * rel["cowdays_beh"] / rel["cowdays"])
+rel["dim_pct"] = round(100 * rel["cowdays_dim"] / rel["cowdays"])
+
+# Clinical rates: share of cohort lactations WITH that measurement (flag empty = not measured)
+def _rate(c):
+    return F.round(F.sum((F.lower(F.col(c)) == "true").cast("int")) / F.sum(_filled(c).cast("int")) * 100, 1)
+_coh = rel_lc.where(F.col("LactationSource") == "ClinicalCohort")
+_flags = [("SubclinicalKetosis", "KetosisRate"), ("SubclinicalHypocalcaemia", "HypocalcaemiaRate"),
+          ("DifficultCalving", "DifficultRate"), ("RetainedPlacenta", "RetainedRate")]
+clinical_rates = (_coh.groupBy("HerdIdentifier")
+                      .agg(F.count("*").alias("Total"), *[_rate(c).alias(a) for c, a in _flags])
+                      .orderBy("HerdIdentifier").toPandas())
+clin = _coh.select(*[_rate(c).alias(a) for c, a in _flags],
+                   *[F.sum(_filled(c).cast("int")).alias("n_" + a) for c, a in _flags]).first().asDict()
+
+# Climate facts (outdoor THI; gold thresholds: heat stress THI > 72, severe THI > 80)
+_t = thi.select("HerdIdentifier", "MeasurementDate",
+                F.col("MaxTHIExternal").cast("double").alias("mx"),
+                (F.col("HeatStressHoursExternal") > 0).cast("int").alias("hs"),
+                (F.col("SevereHeatStressHoursExternal") > 0).cast("int").alias("sv"),
+                F.col("MeanTHIInternal").isNotNull().cast("int").alias("ind"))
+_mx = _t.orderBy(F.desc("mx")).first()
+_hs = _t.groupBy("HerdIdentifier").agg(F.sum("hs").alias("d")).orderBy(F.desc("d")).first()
+_ta = _t.agg(F.sum("sv").alias("sv"), F.avg("ind").alias("ind"),
+             F.min("MeasurementDate").alias("first"), F.max("MeasurementDate").alias("last")).first()
+thi_fact = {"max": round(_mx["mx"], 1), "max_farm": str(_mx["HerdIdentifier"]).replace("Farm_", "Farm "),
+            "hs_days": int(_hs["d"]), "hs_farm": str(_hs["HerdIdentifier"]).replace("Farm_", "Farm "),
+            "severe": int(_ta["sv"]), "indoor_pct": round(100 * _ta["ind"]),
+            "years": f"{str(_ta['first'])[:4]}–{str(_ta['last'])[:4]}"}
+
+# Reproduction (cohort lactations; one recorded insemination is used as a proxy for conception)
+_ins = F.coalesce(F.col("InseminationCount").cast("int"), F.lit(0))
+repro_fact = {
+    "lact":       _coh.count(),
+    "with_event": _coh.where((_ins > 0) | (F.col("PregnancyCheckCount").cast("int") > 0)
+                             | (F.col("HeatEventCount").cast("int") > 0)).count(),
+}
+_dist = (_coh.withColumn("k", F.least(_ins, F.lit(10))).groupBy("k").count().toPandas()
+           .set_index("k")["count"].reindex(range(11), fill_value=0))
+insem_dist = [int(v) for v in _dist.values]
+repro_fact["single"] = insem_dist[1]
+repro_fact["inseminated"] = sum(insem_dist[1:])
+repro_fact["single_pct"] = round(100 * insem_dist[1] / max(1, repro_fact["inseminated"]))
+repro_fact["ten_plus"] = insem_dist[10]
+
+# Identity bridge, lactation windows, glossary, rulebook, GoldMaster coverage
+_bt = bridge_stats["count"].sum()
+_nomatch = int(bridge_stats.loc[bridge_stats["JoinMethod"] == "NoMatch", "count"].sum())
+bridge_fact = {"matched_pct": round(100 * (_bt - _nomatch) / _bt, 1), "nomatch_pct": round(100 * _nomatch / _bt, 1)}
+lw_fact = {"n": _coh.count(), "dryoff": _coh.where(F.col("LactationEndSource") == "DryoffEvent").count(),
+           "gold_windows": lw.count()}
+try:
+    n_glossary = spark.table(f"{SILVER_SCHEMA}.TranslationGlossary").count()
+except Exception:
+    n_glossary = None
+n_note_flags = len(flag_cols)
+rulebook_counts = [[r["ds"], int(r["n"])] for r in
+                   rb.groupBy(F.col("Dataset").alias("ds")).agg(F.count("*").alias("n")).orderBy(F.desc("n")).collect()]
+gm_fact = {
+    "lact_pct":   round(100 * gm.where(F.col("LactationStart").isNotNull()).count() / total_gm, 1),
+    "cohort_pct": round(100 * gm.where(F.col("LactationSource") == "ClinicalCohort").count() / total_gm, 1),
+}
+
+# Comparison with van Leerdam et al. (2024): pre-calving behaviour by calcium status (cohort lactations)
+def _mean(beh, lo, hi, hypo):
+    s_ = precalving[(precalving.DaysInMilk >= lo) & (precalving.DaysInMilk <= hi)
+                    & (precalving.SubclinicalHypocalcaemia == hypo)]
+    return float(s_[beh].mean())
+_e_all = _mean("Eating", -21, -1, False) - _mean("Eating", -21, -1, True)
+_e_far = _mean("Eating", -21, -11, False) - _mean("Eating", -21, -11, True)
+_e_near = _mean("Eating", -10, -1, False) - _mean("Eating", -10, -1, True)
+_w_all = _mean("Walking", -21, -1, False) - _mean("Walking", -21, -1, True)
+_s_h, _s_n = _mean("Standing", -5, -1, True), _mean("Standing", -5, -1, False)
+findings = [
+    ("Normocalcaemic cows eat more before calving", _e_all > 0,
+     f"{_e_all:+.1f} min/day eating (normocalcaemic minus hypocalcaemic), days −21 to −1."),
+    ("Normocalcaemic cows walk more", _w_all > 0,
+     f"{_w_all:+.1f} min/day walking, days −21 to −1."),
+    ("Hypocalcaemic cows stand more in the last 5 days", _s_h > _s_n,
+     f"Hypocalcaemic {_s_h:.1f} vs normocalcaemic {_s_n:.1f} min/day standing, days −5 to −1."),
+    ("The eating gap widens towards calving", _e_near > _e_far,
+     f"Gap {_e_far:.1f} min/day in days −21 to −11, {_e_near:.1f} min/day in days −10 to −1."),
+]
+n_replicated = sum(ok for _, ok, _ in findings)
+findings_html = "\n".join(
+    f'''        <div class="finding">
+          <div class="finding-num">Finding {i}: {"reproduced" if ok else "not reproduced"}</div>
+          <div class="finding-title">{t}</div>
+          <div class="finding-desc">{d}</div>
+        </div>''' for i, (t, ok, d) in enumerate(findings, 1))
+
+# Null-profile table rows (from the computed null_profile)
+_reason = {
+    "DailyEatingMin15": "No neck-sensor reading that day", "DailyRuminatingMin15": "No neck-sensor reading that day",
+    "DailyLyingMin15": "No leg-sensor lying reading that day", "MaxTHIExternal": "Climate data start in 2017",
+    "SubclinicalKetosis": "Cohort lactations only, where BHBA was measured",
+    "CalciumLevel": "Cohort lactations only, where calcium was measured",
+    "InseminationCount": "Cohort lactations only",
+    "LactationStart": "Day not inside any recorded lactation",
+    "Parity": "Outside a lactation, or a calendar lactation without a cohort lactation to count from",
+}
+def _badge(p):
+    return "badge-red" if p > 70 else "badge-amber" if p > 30 else "badge-green"
+null_rows_html = "\n".join(
+    f'          <tr><td>{r.Column}</td><td><span class="badge {_badge(float(r.NullPct))}">{float(r.NullPct):.0f}%</span></td>'
+    f'<td>{_reason.get(r.Column, "")}</td></tr>' for r in null_profile.itertuples())
+
+print(" release:", rel)
+print(" clinical:", clin)
+print(" climate:", thi_fact)
+print(" repro:", repro_fact, insem_dist)
+print(" bridge:", bridge_fact, " lactations (release vs gold windows):", lw_fact, " glossary terms:", n_glossary, " note flags:", n_note_flags)
+print(" GoldMaster coverage:", gm_fact)
+print(f" van Leerdam comparison: {n_replicated} of 4 findings replicated")
+
+# COMMAND ----------
+
 ## CELL 3 — Build JSON
 
 def pdf_to_json(df):
@@ -291,6 +419,8 @@ data = {
     "farm_dim":       pdf_to_json(farm_dim),
     "milk_curve":     milk_curve,
     "milk_beh":       milk_beh,
+    "insem_dist":     insem_dist,
+    "rulebook":       rulebook_counts,
 }
 data_json = json.dumps(data, default=str)
 print(f" JSON ready — {len(data_json):,} bytes")
@@ -302,39 +432,42 @@ print(f" JSON ready — {len(data_json):,} bytes")
 doi_html = (f'<a class="btn" href="https://doi.org/{DATASET_DOI}">Dataset DOI</a>' if DATASET_DOI
             else '<span class="pending">Dataset DOI: added on publication</span>')
 milk_card_note = (f" Milk recording (MilkDay) is included for {milk_stats['farms']} farms." if HAS_MILK else "")
-milk_hero = (f", with daily milk recording for {milk_stats['farms']} farms" if HAS_MILK else "")
+milk_hero = (f" Daily milk yield was also recorded on {milk_stats['farms']} of the farms." if HAS_MILK else "")
 milk_topic = ", milk yield" if HAS_MILK else ""
 n_datasets = 5 if HAS_MILK else 4
 gold_tables = 8 if HAS_MILK else 7
 milk_bronze = (", MilkYield (Excel workbook, one sheet per farm)" if HAS_MILK else "")
+glossary_txt = f"{n_glossary} terms" if n_glossary else "terms reviewed by hand"
+lact_ctx_txt = (f"{rel['lact']:,} lactations ({rel['lact_cohort']:,} from the clinical cohort, "
+                f"{rel['lact_calendar']:,} from the herd calendar)")
 bovidaeta_html = (f'<a class="btn alt" href="{BOVIDAETA_URL}">bovidaeta format</a>' if BOVIDAETA_URL else "")
 
 access_section = f"""
 <!-- DATA & CODE -->
 <section id="access">
-  <div class="section-eyebrow">Open Data &amp; Code</div>
-  <div class="section-title">Get the Data, the Pipeline and the Documentation</div>
+  <div class="section-eyebrow">Data and code</div>
+  <div class="section-title">Access to the data, the processing code and the documentation</div>
   <p class="section-desc">
-    Two analysis-ready datasets are released from the gold layer, one folder per farm (Farm A–Farm H).
-    Farm, animal and life-number identifiers are pseudonymised; raw (bronze) data is not shared.
+    Two datasets are derived from the gold layer and released with one folder per farm (Farm A to Farm H).
+    Farm, animal and life-number identifiers are pseudonymised, and the raw (bronze) data are not shared.
   </p>
   <div class="grid-3">
     <div class="card access-card">
-      <h3>SOS24h — daily dataset</h3>
-      <p>One row per cow per day: time budgets (eating, ruminating, lying, standing, walking, inactive),
-         lactation stage, health and reproduction records, and daily farm climate (THI).{milk_card_note}</p>
+      <h3>SOS24h: daily data</h3>
+      <p>One row per cow per day, with daily time budgets for eating, ruminating, inactive, lying, standing
+         and walking, the stage of lactation, health and reproduction records, and the daily farm climate.{milk_card_note}</p>
       {doi_html} {bovidaeta_html}
     </div>
     <div class="card access-card">
-      <h3>SOS2h — 2-hour dataset</h3>
-      <p>The same cows in twelve 2-hour bins per day, built from the 15-minute sensor series,
-         with 2-hourly farm climate. Daily totals in SOS24h equal the sum of these bins.</p>
+      <h3>SOS2h: two-hourly data</h3>
+      <p>The same cow-days divided into twelve two-hour blocks, aggregated from the 15-minute sensor series,
+         with two-hourly farm climate. The daily totals in SOS24h are the sums of these blocks.</p>
       {doi_html} {bovidaeta_html}
     </div>
     <div class="card access-card">
       <h3>Pipeline code</h3>
-      <p>The Databricks notebooks that build bronze, silver and gold, the rulebooks that declare every
-         cleaning rule, and the export that writes SOS24h and SOS2h.</p>
+      <p>The Databricks notebooks that build the bronze, silver and gold layers, the rulebooks in which the
+         cleaning rules are declared, and the export that produces SOS24h and SOS2h.</p>
       <a class="btn" href="{REPO_URL}">GitHub repository</a>
       <a class="btn alt" href="{REPO_URL}/tree/main/notebooks">Notebooks</a>
       <a class="btn alt" href="{REPO_URL}#readme">README</a>
@@ -344,7 +477,7 @@ access_section = f"""
     <strong>Licences.</strong> Data: <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
     (<a href="{REPO_URL}/blob/main/LICENSE-DATA">LICENSE-DATA</a>) · Code: MIT
     (<a href="{REPO_URL}/blob/main/LICENSE-CODE">LICENSE-CODE</a>).
-    Please cite the dataset publication when you use the data.
+    Users of the data are asked to cite the dataset publication and the original study (Hut et al., 2022).
   </div>
 </section>
 """
@@ -356,12 +489,12 @@ if HAS_MILK:
     milk_section = f"""
 <!-- MILK -->
 <section id="milk">
-  <div class="section-eyebrow">Milk Recording</div>
-  <div class="section-title">Daily Milk Yield in Early Lactation</div>
+  <div class="section-eyebrow">Milk recording</div>
+  <div class="section-title">Daily milk yield in early lactation</div>
   <p class="section-desc">
-    Daily milk yield from the milking systems of {ms['farms']} farms, days 0–105 of each lactation
-    ({ms['first']}–{ms['last']}). Linked to the sensor data through the pseudonymised cow ID, so milk and
-    behaviour can be compared for the same cow on the same day.
+    Daily milk yield was recorded by the milking systems of {ms['farms']} farms during the first 105 days of each
+    lactation ({ms['first']} to {ms['last']}). Because the records carry the same pseudonymised cow identifier as the
+    sensor data, yield and behaviour can be compared for the same cow on the same day.
   </p>
   <div class="grid-4" style="margin-bottom:1.5rem">
     <div class="stat-card"><div class="stat-label">Cows with milk records</div>
@@ -370,16 +503,16 @@ if HAS_MILK:
       <div class="stat-value">{ms['days']:,}</div><div class="stat-sub">One row per cow per day</div></div>
     <div class="stat-card"><div class="stat-label">Peak of the mean lactation curve</div>
       <div class="stat-value amber">{ms['peak']} kg</div><div class="stat-sub">at day {ms['peak_dim']} in milk</div></div>
-    <div class="stat-card"><div class="stat-label">Also have sensor data</div>
+    <div class="stat-card"><div class="stat-label">With sensor data on the same day</div>
       <div class="stat-value green">{ms['sens']}%</div><div class="stat-sub">of milk cow-days</div></div>
   </div>
   <div class="grid-2">
     <div class="card">
-      <div class="card-title">Mean Daily Milk by Days in Milk — per Farm</div>
+      <div class="card-title">Mean daily milk yield by days in milk, per farm</div>
       <div style="position:relative;height:260px"><canvas id="milkCurveChart"></canvas></div>
     </div>
     <div class="card">
-      <div class="card-title">Milk, Rumination and Eating — Same Cow-Days</div>
+      <div class="card-title">Milk yield, rumination and eating on the same cow-days</div>
       <div style="position:relative;height:260px"><canvas id="milkBehChart"></canvas></div>
     </div>
   </div>
@@ -396,7 +529,7 @@ html = f"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>SenseOfSensors — Research Report</title>
+<title>SenseOfSensors dataset</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,wght@0,300;0,400;0,600;0,700;1,400&family=Inter:wght@300;400;500;600&display=swap');
@@ -793,21 +926,22 @@ nav a {{ white-space: nowrap; }}
   <a href="#pipeline">Pipeline</a>
   <a href="#profile">Profile</a>
   <div class="nav-spacer"></div>
-  <span class="nav-badge">8 Farms · 2016–2020</span>
+  <span class="nav-badge">8 farms · 2016–2020</span>
 </nav>
  
 <!-- HERO -->
 <div class="hero">
   <div class="hero-inner page">
     <div>
-      <div class="hero-eyebrow">Precision Dairy Farming Analytics</div>
+      <div class="hero-eyebrow">The SenseOfSensors dataset</div>
       <h1 class="hero-title">
-        Leg &amp; Neck Sensor Data<br>from <em>Commercial Dairy Farms</em><br>— Research Report
+        Leg and neck sensor data<br>from <em>eight commercial dairy farms</em>
       </h1>
       <p class="hero-desc">
-        A complete medallion data pipeline processing 1.2 billion leg- and neck-sensor readings
-        from 8 commercial dairy farms{milk_hero}. Covering behaviour, heat stress, transition
-        cow health{milk_topic}, and reproductive performance across 2016–2020.
+        Between 2016 and 2020, every cow on eight commercial dairy farms wore a leg and a neck accelerometer.
+        The resulting 1.2 billion readings were linked to health, reproduction and climate records.{milk_hero}
+        This page describes the open release of these data, covering behaviour, heat stress, transition
+        cow health{milk_topic} and reproductive performance.
       </p>
       <div class="hero-institutions">
         <div class="inst-badge">Utrecht University</div>
@@ -816,45 +950,45 @@ nav a {{ white-space: nowrap; }}
       <div class="hero-stats">
         <div class="hero-stat">
           <div class="hero-stat-val">1.2B</div>
-          <div class="hero-stat-lbl">Raw sensor readings</div>
+          <div class="hero-stat-lbl">Sensor readings</div>
         </div>
         <div class="hero-stat">
           <div class="hero-stat-val">8</div>
           <div class="hero-stat-lbl">Commercial dairy farms</div>
         </div>
         <div class="hero-stat">
-          <div class="hero-stat-val">1,648</div>
-          <div class="hero-stat-lbl">Cow-lactation records</div>
+          <div class="hero-stat-val">{rel['lact']:,}</div>
+          <div class="hero-stat-lbl">Lactations ({rel['lact_cohort']:,} with clinical records)</div>
         </div>
         <div class="hero-stat">
-          <div class="hero-stat-val">159</div>
-          <div class="hero-stat-lbl">Analysis columns in GoldMaster</div>
+          <div class="hero-stat-val">{counts['gold_columns']}</div>
+          <div class="hero-stat-lbl">Columns in the gold table</div>
         </div>
       </div>
     </div>
  
     <div class="pipeline-flow">
       <div style="font-size:0.72rem;font-weight:600;letter-spacing:0.1em;text-transform:uppercase;color:rgba(255,255,255,0.5);margin-bottom:0.5rem">
-        Medallion Pipeline
+        Processing layers
       </div>
       <div class="pl-layer">
-        <div class="pl-name"><div class="pl-dot bronze"></div>Bronze — Raw Ingestion</div>
-        <div class="pl-count"><strong>1,214,421,979</strong>SensorData rows</div>
-      </div>
-      <div class="pl-arrow">↓</div>
-      <div class="pl-layer">
-        <div class="pl-name"><div class="pl-dot bronze"></div>Bronze — Calendar Events</div>
-        <div class="pl-count"><strong>85,578</strong>raw events</div>
+        <div class="pl-name"><div class="pl-dot bronze"></div>Bronze: raw sensor data</div>
+        <div class="pl-count"><strong>{counts['sensor_bronze']:,}</strong>readings</div>
       </div>
       <div class="pl-arrow">↓</div>
       <div class="pl-layer">
-        <div class="pl-name"><div class="pl-dot silver"></div>Silver — {n_datasets} Datasets Cleaned</div>
-        <div class="pl-count"><strong>5 metadata tables</strong>rules-as-data</div>
+        <div class="pl-name"><div class="pl-dot bronze"></div>Bronze: herd calendar</div>
+        <div class="pl-count"><strong>85,578</strong>events</div>
       </div>
       <div class="pl-arrow">↓</div>
       <div class="pl-layer">
-        <div class="pl-name"><div class="pl-dot gold"></div>Gold — {gold_tables} Delta Tables</div>
-        <div class="pl-count"><strong>2,530,267</strong>GoldMaster rows</div>
+        <div class="pl-name"><div class="pl-dot silver"></div>Silver: {n_datasets} sources cleaned</div>
+        <div class="pl-count"><strong>5 rule tables</strong>cleaning rules stored as data</div>
+      </div>
+      <div class="pl-arrow">↓</div>
+      <div class="pl-layer">
+        <div class="pl-name"><div class="pl-dot gold"></div>Gold: {gold_tables} analysis tables</div>
+        <div class="pl-count"><strong>{counts['gold_master']:,}</strong>cow-day rows</div>
       </div>
     </div>
   </div>
@@ -864,40 +998,40 @@ nav a {{ white-space: nowrap; }}
 {access_section}
 <!-- OVERVIEW -->
 <section id="overview">
-  <div class="section-eyebrow">Dataset Overview</div>
-  <div class="section-title">Eight Farms, Five Years, Five Behaviours</div>
+  <div class="section-eyebrow">Overview</div>
+  <div class="section-title">Eight farms, five years, six behaviours</div>
   <p class="section-desc">
-    Each cow wore a leg sensor and a neck sensor, which together record lying, standing,
-    walking, eating, ruminating and inactive time. One reading every 15 minutes per cow. Data collected across 8 commercial
-    dairy herds spanning a range of herd sizes, management systems, and housing types.
+    The leg sensor records lying, standing and walking, and the neck sensor eating, ruminating and inactive
+    time, each as minutes per 15-minute period. The eight herds differ in size, milking system (automatic or
+    conventional) and access to pasture (Hut et al., 2021).
   </p>
  
   <div class="grid-4" style="margin-bottom:1.5rem">
     <div class="stat-card">
-      <div class="stat-label">Distinct animals monitored</div>
-      <div class="stat-value green">1,470</div>
-      <div class="stat-sub">Across all 8 farms</div>
+      <div class="stat-label">Cows in the released data</div>
+      <div class="stat-value green">{rel['cows']:,}</div>
+      <div class="stat-sub">Across all 8 farms (SOS24h)</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Total animal-days</div>
-      <div class="stat-value">2.53M</div>
-      <div class="stat-sub">One row per animal per day</div>
+      <div class="stat-label">Cow-days</div>
+      <div class="stat-value">{rel['cowdays']/1e6:.2f}M</div>
+      <div class="stat-sub">{rel['beh_pct']}% with behaviour values; {rel['dim_pct']}% with lactation context</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Clinical records</div>
-      <div class="stat-value amber">1,648</div>
-      <div class="stat-sub">Cow-lactation calving records</div>
+      <div class="stat-label">Lactations with clinical records</div>
+      <div class="stat-value amber">{rel['lact_cohort']:,}</div>
+      <div class="stat-sub">of {rel['lact']:,} lactations in total</div>
     </div>
     <div class="stat-card">
       <div class="stat-label">Calendar events</div>
-      <div class="stat-value">48,814</div>
-      <div class="stat-sub">Calving, dryoff, insemination</div>
+      <div class="stat-value">{counts['calendar_silver']:,}</div>
+      <div class="stat-sub">Calving, dry-off, insemination, heat, pregnancy check</div>
     </div>
   </div>
  
   <div class="grid-2">
     <div class="card">
-      <div class="card-title">Animal-Days per Farm</div>
+      <div class="card-title">Cow-days per farm</div>
       <div id="farmDaysCtrl" class="controls">
         <label>Sort by:</label>
         <div class="btn-group">
@@ -911,10 +1045,10 @@ nav a {{ white-space: nowrap; }}
       </div>
     </div>
     <div class="card">
-      <div class="card-title">Identity Bridge — Sensor to Clinical Match</div>
+      <div class="card-title">Linking sensor animals to clinical records</div>
       <p style="font-size:0.78rem;color:var(--muted);margin-bottom:0.75rem">
-        How sensor animals were matched to ReferenceData clinical records.
-        68.3% of sensor animals matched. 31.7% are herd animals outside the study cohort.
+        Method by which each sensor animal was matched to the clinical reference data.
+        {bridge_fact['matched_pct']}% of sensor animals matched; {bridge_fact['nomatch_pct']}% are herd animals outside the clinical cohort.
       </p>
       <div style="position:relative;height:200px">
         <canvas id="bridgeChart"></canvas>
@@ -925,19 +1059,20 @@ nav a {{ white-space: nowrap; }}
  
 <!-- BEHAVIOUR -->
 <section id="behaviour">
-  <div class="section-eyebrow">Behavioural Time Budgets</div>
-  <div class="section-title">Daily Activity Patterns</div>
+  <div class="section-eyebrow">Time budgets</div>
+  <div class="section-title">Daily behaviour</div>
   <p class="section-desc">
-    Each 15-minute window records minutes spent in each behaviour (0–15 min per window).
-    Summed to daily totals. Null means no sensor reading for that animal-day — not zero activity.
+    Each 15-minute period gives the minutes (0 to 15) spent in each behaviour, and these are summed to daily
+    totals. An empty value means that no reading was received for that cow on that day; it does not mean
+    that the behaviour was absent.
   </p>
  
   <!-- Tabs for behaviour views -->
   <div class="tabs">
-    <button class="tab active" onclick="showBehTab('dim')">By Days In Milk</button>
-    <button class="tab" onclick="showBehTab('parity')">By Parity</button>
-    <button class="tab" onclick="showBehTab('farm')">By Farm</button>
-    <button class="tab" onclick="showBehTab('precalv')">Pre-Calving</button>
+    <button class="tab active" onclick="showBehTab('dim')">By days in milk</button>
+    <button class="tab" onclick="showBehTab('parity')">By parity</button>
+    <button class="tab" onclick="showBehTab('farm')">By farm</button>
+    <button class="tab" onclick="showBehTab('precalv')">Before calving</button>
   </div>
  
   <div id="beh-dim" class="tab-panel active">
@@ -956,7 +1091,7 @@ nav a {{ white-space: nowrap; }}
       </select>
     </div>
     <div class="card">
-      <div class="card-title" id="dimChartTitle">Average Eating Time — First 100 Days In Milk (all farms)</div>
+      <div class="card-title" id="dimChartTitle">Mean eating time in the first 100 days in milk (all farms)</div>
       <div style="position:relative;height:300px">
         <canvas id="dimTrendChart"></canvas>
       </div>
@@ -965,10 +1100,10 @@ nav a {{ white-space: nowrap; }}
  
   <div id="beh-parity" class="tab-panel">
     <div class="card">
-      <div class="card-title">Behaviour by Parity — Average Daily Minutes</div>
+      <div class="card-title">Mean daily minutes by parity</div>
       <p style="font-size:0.78rem;color:var(--muted);margin-bottom:1rem">
-        First-calving cows (Parity 1) show distinctly different patterns from multiparous cows.
-        Click a behaviour to highlight it.
+        First-parity cows differ from multiparous cows in most behaviours, as reported by Hut et al. (2022).
+        Select a behaviour in the legend to show or hide it.
       </p>
       <div style="position:relative;height:300px">
         <canvas id="parityChart"></canvas>
@@ -978,7 +1113,7 @@ nav a {{ white-space: nowrap; }}
  
   <div id="beh-farm" class="tab-panel">
     <div class="card">
-      <div class="card-title">Average Daily Behaviour per Farm</div>
+      <div class="card-title">Mean daily behaviour per farm</div>
       <div style="position:relative;height:300px">
         <canvas id="farmBehChart"></canvas>
       </div>
@@ -987,7 +1122,7 @@ nav a {{ white-space: nowrap; }}
  
   <div id="beh-precalv" class="tab-panel">
     <div class="validated-banner">
-      ✓ Validated against van Leerdam et al. (2024) — all four key findings replicated
+      Comparison with van Leerdam et al. (2024): {n_replicated} of the 4 findings are reproduced in these data
     </div>
     <div class="controls">
       <label>Behaviour:</label>
@@ -1001,33 +1136,14 @@ nav a {{ white-space: nowrap; }}
     </div>
     <div class="grid-2">
       <div class="card">
-        <div class="card-title" id="precalvTitle">Eating — 21 Days Before Calving by Calcium Status</div>
+        <div class="card-title" id="precalvTitle">Eating in the 21 days before calving, by calcium status</div>
         <div style="position:relative;height:260px">
           <canvas id="precalvChart"></canvas>
         </div>
       </div>
       <div class="card">
-        <div class="card-title">Validated Findings vs van Leerdam et al.</div>
-        <div class="finding">
-          <div class="finding-num">Finding 1 ✓</div>
-          <div class="finding-title">Normocalcaemic cows eat more overall</div>
-          <div class="finding-desc">14.4 min/day more eating. Difference increases from 11.2 to 17.9 min/day closer to calving.</div>
-        </div>
-        <div class="finding">
-          <div class="finding-num">Finding 2 ✓</div>
-          <div class="finding-title">Normocalcaemic cows walk more</div>
-          <div class="finding-desc">3.1 min/day more walking throughout the pre-calving period.</div>
-        </div>
-        <div class="finding">
-          <div class="finding-num">Finding 3 ✓</div>
-          <div class="finding-title">Hypocalcaemic cows stand more in last 5 days</div>
-          <div class="finding-desc">Hypo: 643.5 vs Normo: 630.7 min/day in DIM -5 to -1.</div>
-        </div>
-        <div class="finding">
-          <div class="finding-num">Finding 4 ✓</div>
-          <div class="finding-title">Eating gap widens approaching calving</div>
-          <div class="finding-desc">DIM -21 to -11: 11.2 min gap. DIM -10 to -1: 17.9 min gap.</div>
-        </div>
+        <div class="card-title">Findings of van Leerdam et al. (2024) in these data</div>
+{findings_html}
       </div>
     </div>
   </div>
@@ -1035,47 +1151,48 @@ nav a {{ white-space: nowrap; }}
  
 <!-- CLINICAL -->
 <section id="clinical">
-  <div class="section-eyebrow">Transition Cow Health</div>
-  <div class="section-title">Clinical Measurements at Calving</div>
+  <div class="section-eyebrow">Transition cow health</div>
+  <div class="section-title">Clinical measurements around calving</div>
   <p class="section-desc">
-    Blood calcium (Ca), β-hydroxybutyric acid (BHBA), body condition score (BCS), and
-    locomotion score collected within 48 hours of calving by a veterinarian.
-    1,648 cow-lactation records across all 8 farms.
+    In the clinical cohort, blood calcium (Ca) and β-hydroxybutyrate (BHBA) were measured after calving, and a
+    veterinarian scored body condition and locomotion at the start and end of the dry period (Hut et al., 2021).
+    The cohort comprises {rel['lact_cohort']:,} lactations on all eight farms. Each rate below is expressed as a
+    percentage of the lactations in which the measurement was taken.
   </p>
  
   <div class="grid-4" style="margin-bottom:1.5rem">
     <div class="stat-card">
-      <div class="stat-label">Subclinical Ketosis rate</div>
-      <div class="stat-value amber">34.9%</div>
-      <div class="stat-sub">BHBA ≥ 1.2 mmol/L at either sample</div>
+      <div class="stat-label">Subclinical ketosis</div>
+      <div class="stat-value amber">{clin['KetosisRate']}%</div>
+      <div class="stat-sub">BHBA ≥ 1.2 mmol/L at either sample (n = {clin['n_KetosisRate']:,})</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Subclinical Hypocalcaemia</div>
-      <div class="stat-value amber">10.6%</div>
-      <div class="stat-sub">Blood Ca &lt; 2.0 mmol/L</div>
+      <div class="stat-label">Subclinical hypocalcaemia</div>
+      <div class="stat-value amber">{clin['HypocalcaemiaRate']}%</div>
+      <div class="stat-sub">Blood Ca &lt; 2.0 mmol/L (n = {clin['n_HypocalcaemiaRate']:,})</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Difficult Calving</div>
-      <div class="stat-value red">10.9%</div>
-      <div class="stat-sub">CalvingType 3 (Difficult) or 4 (Caesarean)</div>
+      <div class="stat-label">Difficult calving</div>
+      <div class="stat-value red">{clin['DifficultRate']}%</div>
+      <div class="stat-sub">CalvingType 3 (difficult) or 4 (caesarean) (n = {clin['n_DifficultRate']:,})</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Retained Placenta</div>
-      <div class="stat-value red">16.3%</div>
-      <div class="stat-sub">Afterbirth retained &gt; 8 hours</div>
+      <div class="stat-label">Retained placenta</div>
+      <div class="stat-value red">{clin['RetainedRate']}%</div>
+      <div class="stat-sub">Afterbirth retained &gt; 8 hours (n = {clin['n_RetainedRate']:,})</div>
     </div>
   </div>
  
   <div class="grid-2" style="margin-bottom:1.5rem">
     <div class="card">
-      <div class="card-title">Clinical Condition Rates per Farm</div>
+      <div class="card-title">Rates per farm</div>
       <div class="controls">
         <label>Condition:</label>
         <div class="btn-group">
           <button class="active" onclick="updateClinicalChart('Ketosis')">Ketosis</button>
           <button onclick="updateClinicalChart('Hypocalcaemia')">Hypocalcaemia</button>
-          <button onclick="updateClinicalChart('Difficult')">Difficult Calving</button>
-          <button onclick="updateClinicalChart('Retained')">Retained Placenta</button>
+          <button onclick="updateClinicalChart('Difficult')">Difficult calving</button>
+          <button onclick="updateClinicalChart('Retained')">Retained placenta</button>
         </div>
       </div>
       <div style="position:relative;height:220px">
@@ -1083,9 +1200,9 @@ nav a {{ white-space: nowrap; }}
       </div>
     </div>
     <div class="card">
-      <div class="card-title">Top Clinical Conditions from Farm Notes</div>
+      <div class="card-title">Most frequent conditions in the farm notes</div>
       <p style="font-size:0.78rem;color:var(--muted);margin-bottom:0.75rem">
-        TranslationGlossary applied to free-text farm notes. 94 terms mapped to 61 boolean flags.
+        The farmers' free-text notes, written in Dutch, were translated with a glossary ({glossary_txt}) into {n_note_flags} yes/no condition flags.
       </p>
       <div style="position:relative;height:240px">
         <canvas id="flagChart"></canvas>
@@ -1096,50 +1213,50 @@ nav a {{ white-space: nowrap; }}
  
 <!-- HEAT STRESS -->
 <section id="heat">
-  <div class="section-eyebrow">Temperature-Humidity Index</div>
-  <div class="section-title">Heat Stress Exposure</div>
+  <div class="section-eyebrow">Climate</div>
+  <div class="section-title">Exposure to heat stress</div>
   <p class="section-desc">
-    Hourly THI from indoor and outdoor climate sensors. Heat stress threshold: THI &gt; 72.
-    Severe: THI &gt; 80. Research shows behavioural changes from THI 56 — well below the
-    traditionally accepted threshold.
+    The temperature-humidity index (THI) is available hourly, outdoors for all farms and indoors for some
+    ({thi_fact['years']}). The summaries below use the conventional thresholds of THI &gt; 72 for heat stress and
+    THI &gt; 80 for severe heat stress, although in these herds behaviour already changed from a THI of
+    about 56 (Hut et al., 2022).
   </p>
  
   <div class="grid-4" style="margin-bottom:1.5rem">
     <div class="stat-card">
-      <div class="stat-label">Maximum THI recorded</div>
-      <div class="stat-value red">84.4</div>
-      <div class="stat-sub">Farm G — Severe heat stress</div>
+      <div class="stat-label">Highest hourly THI</div>
+      <div class="stat-value red">{thi_fact['max']}</div>
+      <div class="stat-sub">{thi_fact['max_farm']}, outdoors</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Peak heat stress days</div>
-      <div class="stat-value amber">157</div>
-      <div class="stat-sub">Farm F — highest exposure</div>
+      <div class="stat-label">Most heat-stress days on one farm</div>
+      <div class="stat-value amber">{thi_fact['hs_days']}</div>
+      <div class="stat-sub">{thi_fact['hs_farm']}; days with at least one hour above THI 72</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Severe stress days (all farms)</div>
-      <div class="stat-value red">62</div>
-      <div class="stat-sub">THI &gt; 80 across all farms 2017–2020</div>
+      <div class="stat-label">Farm-days with severe heat stress</div>
+      <div class="stat-value red">{thi_fact['severe']}</div>
+      <div class="stat-sub">At least one hour above THI 80, all farms, {thi_fact['years']}</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Internal sensor coverage</div>
-      <div class="stat-value green">48%</div>
-      <div class="stat-sub">Farms with indoor THI sensors</div>
+      <div class="stat-label">Indoor climate records</div>
+      <div class="stat-value green">{thi_fact['indoor_pct']}%</div>
+      <div class="stat-sub">of farm-days have indoor THI</div>
     </div>
   </div>
  
   <div class="grid-2">
     <div class="card">
-      <div class="card-title">Mean THI by Month — All Farms Combined</div>
+      <div class="card-title">Mean THI by month, all farms</div>
       <p style="font-size:0.78rem;color:var(--muted);margin-bottom:0.75rem">
-        Dashed line shows heat stress threshold (THI 72). Summer months (Jun–Aug)
-        consistently exceed the threshold.
+        The dashed line marks THI 72.
       </p>
       <div style="position:relative;height:250px">
         <canvas id="thiMonthChart"></canvas>
       </div>
     </div>
     <div class="card">
-      <div class="card-title">Heat Stress Days per Farm (THI &gt; 72)</div>
+      <div class="card-title">Days with heat stress per farm (THI &gt; 72)</div>
       <div style="position:relative;height:250px">
         <canvas id="thiStressChart"></canvas>
       </div>
@@ -1150,22 +1267,23 @@ nav a {{ white-space: nowrap; }}
 {milk_section}
 <!-- REPRODUCTION -->
 <section id="repro">
-  <div class="section-eyebrow">Reproductive Performance</div>
-  <div class="section-title">Calving Intervals & Insemination Patterns</div>
+  <div class="section-eyebrow">Reproduction</div>
+  <div class="section-title">Calving intervals and inseminations</div>
   <p class="section-desc">
-    Derived from CalendarData: insemination events, heat detection, pregnancy checks,
-    dryoff, and next calving dates. 1,570 of 1,648 lactations have reproductive event data.
+    Inseminations, detected heats, pregnancy checks, dry-off and the next calving were taken from the herd
+    calendar and assigned to the lactations of the clinical cohort.
+    {repro_fact['with_event']:,} of {repro_fact['lact']:,} lactations have reproductive events.
   </p>
  
   <div class="grid-2">
     <div class="card">
-      <div class="card-title">Reproductive Performance per Farm</div>
+      <div class="card-title">Reproductive performance per farm</div>
       <div class="controls">
         <label>Metric:</label>
         <div class="btn-group">
-          <button class="active" onclick="updateReproChart('DaysOpen')">Days Open</button>
-          <button onclick="updateReproChart('Interval')">Calving Interval</button>
-          <button onclick="updateReproChart('Inseminations')">Avg Inseminations</button>
+          <button class="active" onclick="updateReproChart('DaysOpen')">Days open</button>
+          <button onclick="updateReproChart('Interval')">Calving interval</button>
+          <button onclick="updateReproChart('Inseminations')">Inseminations</button>
         </div>
       </div>
       <div style="position:relative;height:240px">
@@ -1173,10 +1291,10 @@ nav a {{ white-space: nowrap; }}
       </div>
     </div>
     <div class="card">
-      <div class="card-title">Inseminations per Lactation — Distribution</div>
+      <div class="card-title">Number of inseminations per lactation</div>
       <p style="font-size:0.78rem;color:var(--muted);margin-bottom:0.75rem">
-        578 cows (37%) conceived at first insemination. 13 required 10+ inseminations.
-        Target: conception within 2–3 inseminations.
+        {repro_fact['single']:,} of {repro_fact['inseminated']:,} inseminated lactations ({repro_fact['single_pct']}%)
+        had a single recorded insemination; {repro_fact['ten_plus']} had 10 or more.
       </p>
       <div style="position:relative;height:240px">
         <canvas id="insemChart"></canvas>
@@ -1187,73 +1305,72 @@ nav a {{ white-space: nowrap; }}
  
 <!-- RESEARCH -->
 <section id="research">
-  <div class="section-eyebrow">Research Applications</div>
-  <div class="section-title">Published Findings & Future Directions</div>
+  <div class="section-eyebrow">Research</div>
+  <div class="section-title">Publications and open questions</div>
   <p class="section-desc">
-    GoldMaster provides a single 159-column analysis-ready table. Any research question
-    combining behaviour, clinical outcomes, heat stress, and reproductive performance
-    can be answered directly without additional joins.
+    The data have been used in the studies listed below. In the gold layer, behaviour, clinical outcomes,
+    climate and reproduction are combined in a single table of {counts['gold_columns']} columns, so that questions
+    spanning these domains can be addressed without further linkage.
   </p>
  
   <div class="grid-2">
     <div>
-      <div style="font-size:0.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:1rem">Published Papers Using This Dataset</div>
+      <div style="font-size:0.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:1rem">Publications based on these data</div>
       <div class="paper-card">
         <div class="paper-title">Sensor based time budgets in commercial Dutch dairy herds vary over lactation cycles and within 24 hours</div>
-        <div class="paper-meta">Hut, Kuiper, Nielen, Hulsen, Stassen &amp; Hostens — PLOS ONE, 2022 · doi:10.1371/journal.pone.0264392</div>
+        <div class="paper-meta">Hut, Kuiper, Nielen, Hulsen, Stassen &amp; Hostens (2022). <em>PLOS ONE</em> 17(2): e0264392. <a style="color:var(--green)" href="https://doi.org/10.1371/journal.pone.0264392">doi:10.1371/journal.pone.0264392</a></div>
         <div class="paper-finding">Time budgets (eating, ruminating, lying, standing, walking) from leg and neck sensors across lactation and the day</div>
       </div>
       <div class="paper-card">
         <div class="paper-title">Heat stress in a temperate climate leads to adapted sensor-based behavioral patterns of dairy cows</div>
-        <div class="paper-meta">Hut, Scheurwater, Nielen, van den Broek &amp; Hostens — Journal of Dairy Science 105(8), 2022 · doi:10.3168/jds.2021-21756</div>
+        <div class="paper-meta">Hut, Scheurwater, Nielen, van den Broek &amp; Hostens (2022). <em>Journal of Dairy Science</em> 105(8): 6909–6922. <a style="color:var(--green)" href="https://doi.org/10.3168/jds.2021-21756">doi:10.3168/jds.2021-21756</a></div>
         <div class="paper-finding">Behavioural responses to heat stress in a temperate climate</div>
       </div>
       <div class="paper-card">
         <div class="paper-title">Sensor based eating time variables of dairy cows in the transition period related to the time to first service</div>
-        <div class="paper-meta">Hut et al. — Preventive Veterinary Medicine 169, 2019 · doi:10.1016/j.prevetmed.2019.104694</div>
+        <div class="paper-meta">Hut, Mulder, van den Broek, Hulsen, Hooijer, Stassen, van Eerdenburg &amp; Nielen (2019). <em>Preventive Veterinary Medicine</em> 169: 104694. <a style="color:var(--green)" href="https://doi.org/10.1016/j.prevetmed.2019.104694">doi:10.1016/j.prevetmed.2019.104694</a></div>
         <div class="paper-finding">Eating time around calving and its relation to the time to first service</div>
       </div>
       <div class="paper-card">
-        <div class="paper-title">A predictive model for hypocalcaemia in dairy cows utilizing behavioural sensor data</div>
-        <div class="paper-meta">van Leerdam et al. — Computers and Electronics in Agriculture, 2024</div>
+        <div class="paper-title">A predictive model for hypocalcaemia in dairy cows utilizing behavioural sensor data combined with deep learning</div>
+        <div class="paper-meta">van Leerdam, Hut, Liseune, Slavco, Hulsen &amp; Hostens (2024). <em>Computers and Electronics in Agriculture</em> 220: 108877. <a style="color:var(--green)" href="https://doi.org/10.1016/j.compag.2024.108877">doi:10.1016/j.compag.2024.108877</a></div>
         <div class="paper-finding">Predicting (sub)clinical hypocalcaemia from sensor-based behaviour</div>
         <div class="paper-card">
         <div class="paper-title">Associations between body condition score, locomotion score, and sensor-based time budgets of dairy cattle during the dry period and early lactation</div>
-        <div class="paper-meta">Hut, Hostens, Beijaard, van Eerdenburg, Hulsen, Hooijer, Stassen &amp; Nielen — Journal of Dairy Science 104(4), 2021 · doi:10.3168/jds.2020-19200</div>
+        <div class="paper-meta">Hut, Hostens, Beijaard, van Eerdenburg, Hulsen, Hooijer, Stassen &amp; Nielen (2021). <em>Journal of Dairy Science</em> 104(4): 4746–4763. <a style="color:var(--green)" href="https://doi.org/10.3168/jds.2020-19200">doi:10.3168/jds.2020-19200</a></div>
         <div class="paper-finding">Lameness and body condition change linked to lower eating time in the dry period and early lactation</div>
       </div>
       </div>
  
-      <div style="font-size:0.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin:1.5rem 0 0.75rem">Future Research Directions</div>
+      <div style="font-size:0.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin:1.5rem 0 0.75rem">Questions the data could help answer</div>
       <div style="display:flex;flex-wrap:wrap;gap:0.4rem">
-        <span class="badge badge-green">Ketosis early detection</span>
-        <span class="badge badge-green">Lameness prediction</span>
-        <span class="badge badge-green">Heat stress × reproduction</span>
-        <span class="badge badge-amber">Multi-farm transfer learning</span>
-        <span class="badge badge-amber">Parity-specific behaviour models</span>
-        <span class="badge badge-amber">BCS proxy from lying time</span>
-        <span class="badge badge-brown">Real-time alerting thresholds</span>
-        <span class="badge badge-brown">Sensor reassignment detection</span>
-        <span class="badge badge-brown">Pre-calving risk scoring</span>
+        <span class="badge badge-green">Individual behavioural baselines</span>
+        <span class="badge badge-green">Early detection of ketosis</span>
+        <span class="badge badge-green">Lameness and lying behaviour</span>
+        <span class="badge badge-amber">Heat stress and fertility</span>
+        <span class="badge badge-amber">Differences between parities</span>
+        <span class="badge badge-amber">Generalisation across farms</span>
+        <span class="badge badge-brown">Sensor-based welfare assessment</span>
+        <span class="badge badge-brown">Risk before calving</span>
       </div>
     </div>
  
     <div>
-      <div style="font-size:0.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:1rem">GoldMaster Column Groups</div>
+      <div style="font-size:0.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:1rem">Contents of the gold table</div>
       <div class="card" style="padding:1rem">
         <table class="data-table">
-          <thead><tr><th>Group</th><th>Columns</th><th>Description</th></tr></thead>
+          <thead><tr><th>Group</th><th>Contents</th></tr></thead>
           <tbody>
-            <tr><td>Identity</td><td><span class="badge badge-brown">6</span></td><td>Farm, animal, join keys</td></tr>
-            <tr><td>Time</td><td><span class="badge badge-brown">8</span></td><td>DIM, phase, season, parity</td></tr>
-            <tr><td>Behaviour 15-min</td><td><span class="badge badge-green">9</span></td><td>Eating, lying, walking, standing, ruminating</td></tr>
-            <tr><td>Behaviour 2-hr</td><td><span class="badge badge-green">4</span></td><td>2-hour window summaries</td></tr>
-            <tr><td>Behaviour daily</td><td><span class="badge badge-green">16</span></td><td>Bout statistics, daily summaries</td></tr>
-            <tr><td>THI</td><td><span class="badge badge-amber">12</span></td><td>Heat stress metrics, internal/external</td></tr>
-            <tr><td>Clinical</td><td><span class="badge badge-amber">17</span></td><td>Calcium, BHBA, BCS, calving type</td></tr>
-            <tr><td>Composite flags</td><td><span class="badge badge-amber">4</span></td><td>Ketosis, hypocalcaemia, difficult calving</td></tr>
-            <tr><td>Reproductive</td><td><span class="badge badge-amber">23</span></td><td>Insemination, pregnancy, calving interval</td></tr>
-            <tr><td>Note flags</td><td><span class="badge badge-brown">61</span></td><td>Boolean flags from farm notes</td></tr>
+            <tr><td>Identity</td><td>Farm, animal and linking keys</td></tr>
+            <tr><td>Time</td><td>Days in milk, lactation phase, calving season, parity</td></tr>
+            <tr><td>Behaviour (15 min)</td><td>Daily totals of eating, ruminating, inactive, lying, standing and walking</td></tr>
+            <tr><td>Behaviour (2 h)</td><td>Daily totals from two-hourly summaries</td></tr>
+            <tr><td>Behaviour (device)</td><td>Lying bouts and the device's own daily summaries</td></tr>
+            <tr><td>Climate</td><td>Daily THI and hours of heat stress, outdoors and indoors</td></tr>
+            <tr><td>Clinical</td><td>Calcium, BHBA, BCS, calving type</td></tr>
+            <tr><td>Derived flags</td><td>Subclinical ketosis and hypocalcaemia, difficult calving, retained placenta</td></tr>
+            <tr><td>Reproduction</td><td>Inseminations, pregnancy checks, days open, calving interval</td></tr>
+            <tr><td>Farm notes</td><td>Yes/no flags translated from the farmers' notes</td></tr>
           </tbody>
         </table>
       </div>
@@ -1263,115 +1380,110 @@ nav a {{ white-space: nowrap; }}
  
 <!-- PIPELINE -->
 <section id="pipeline">
-  <div class="section-eyebrow">Data Engineering</div>
-  <div class="section-title">Bronze → Silver → Gold Cleaning Pipeline</div>
+  <div class="section-eyebrow">Processing</div>
+  <div class="section-title">From raw exports to analysis tables</div>
   <p class="section-desc">
-    All cleaning logic declared in 5 shared Delta metadata tables — never hardcoded in notebooks.
-    Silver keeps all rows; problems become Warnings array annotations, never silent drops.
+    The cleaning rules are declared in five shared metadata tables rather than written into the notebooks,
+    so that each rule can be read and changed in one place. In the silver layer, problems are recorded as
+    warnings on the affected rows instead of the rows being removed.
   </p>
  
   <div class="grid-3" style="margin-bottom:1.5rem">
     <div class="card">
-      <div class="card-title" style="color:#9a7040">⬡ Bronze Layer — Raw Ingestion</div>
+      <div class="card-title" style="color:#9a7040">Bronze: the source files</div>
       <div class="step">
         <div class="step-num" style="background:#9a7040">1</div>
-        <div><div class="step-title">{n_datasets} source datasets</div>
-        <div class="step-desc">ReferenceData (Parquet), SensorData (Parquet, 23 folders), THI (CSV), CalendarData (CSV, 2 batches){milk_bronze}. Read-only — never modified.</div></div>
+        <div><div class="step-title">{n_datasets} sources</div>
+        <div class="step-desc">ReferenceData (Parquet), SensorData (Parquet, 23 folders), THI (CSV), CalendarData (CSV, 2 batches){milk_bronze}. The files are stored as received and are not modified.</div></div>
       </div>
       <div class="step">
         <div class="step-num" style="background:#9a7040">2</div>
-        <div><div class="step-title">Calendar data recovery</div>
-        <div class="step-desc">DryoffEvent and CalvingEvent CSVs excluded from original ingestion — re-ingested from blob storage. Provides actual lactation boundary dates.</div></div>
+        <div><div class="step-title">Recovered calendar events</div>
+        <div class="step-desc">The dry-off and calving events were missing from the original ingestion and were added again from the archived exports; they provide the actual start and end of lactations.</div></div>
       </div>
       <div class="step">
         <div class="step-num" style="background:#9a7040">3</div>
-        <div><div class="step-title">63 positional columns mapped</div>
-        <div class="step-desc">ReferenceData had no column headers — all 63 columns identified by position and named. ObservationType folder structure documented.</div></div>
+        <div><div class="step-title">Unlabelled reference columns</div>
+        <div class="step-desc">The clinical reference data had no column headers, so all 63 columns were identified by position and named.</div></div>
       </div>
     </div>
  
     <div class="card">
-      <div class="card-title" style="color:#888">⬡ Silver Layer — Cleaning</div>
+      <div class="card-title" style="color:#888">Silver: cleaning</div>
       <div class="step">
         <div class="step-num">1</div>
-        <div><div class="step-title">PascalCase normalisation</div>
-        <div class="step-desc">All column names, ObservationType folder names, and metadata fields normalised to PascalCase. Source was camelCase with mixed underscores.</div></div>
+        <div><div class="step-title">Consistent names</div>
+        <div class="step-desc">Column and observation-type names, which mixed conventions in the source, were given one consistent naming style.</div></div>
       </div>
       <div class="step">
         <div class="step-num">2</div>
-        <div><div class="step-title">Type casting & range validation</div>
-        <div class="step-desc">Dates → date/timestamp. Numerics → double. BCS capped at 5. Values flagged with Warnings array — never silently dropped.</div></div>
+        <div><div class="step-title">Types and valid ranges</div>
+        <div class="step-desc">Dates and numbers were converted to proper types and checked against valid ranges (for example, body condition 1 to 5); values outside a range are flagged rather than deleted.</div></div>
       </div>
       <div class="step">
         <div class="step-num">3</div>
         <div><div class="step-title">Deduplication</div>
-        <div class="step-desc">SensorData: 9.5M exact duplicates removed. Calendar batches: 36.7K overlap duplicates removed. Corrupt dates (year &lt; 2000) dropped.</div></div>
+        <div class="step-desc">About 9.5 million exact duplicate sensor rows and 36,700 calendar events present in both export batches were removed, as were dates before 2000.</div></div>
       </div>
       <div class="step">
         <div class="step-num">4</div>
-        <div><div class="step-title">Farm notes → English glossary</div>
-        <div class="step-desc">94 terms in Notes and IndividualAttention columns mapped to English. Applied in Gold as 61 boolean condition flags.</div></div>
+        <div><div class="step-title">Translation of the farm notes</div>
+        <div class="step-desc">The Dutch notes were translated with a glossary ({glossary_txt}) and turned into {n_note_flags} yes/no condition flags in the gold layer.</div></div>
       </div>
     </div>
  
     <div class="card">
-      <div class="card-title" style="color:#c17f2a">⬡ Gold Layer — Enrichment</div>
+      <div class="card-title" style="color:#c17f2a">Gold: analysis tables</div>
       <div class="step">
         <div class="step-num" style="background:var(--amber)">1</div>
-        <div><div class="step-title">3-stddev outlier filter</div>
-        <div class="step-desc">Applied per ObservationType before daily aggregation. Translated from original Scala research notebooks. Removes statistically extreme readings.</div></div>
+        <div><div class="step-title">Outlier filter</div>
+        <div class="step-desc">Readings more than three standard deviations from the mean of their observation type were removed before aggregation, following the original analysis code.</div></div>
       </div>
       <div class="step">
         <div class="step-num" style="background:var(--amber)">2</div>
-        <div><div class="step-title">1.2B → 2.5M daily pivot</div>
-        <div class="step-desc">Raw sensor readings aggregated to one row per animal per day. Values already in minutes. Impossible daily totals (&gt; 1440 min) nulled.</div></div>
+        <div><div class="step-title">Daily aggregation</div>
+        <div class="step-desc">The 1.2 billion readings were aggregated to {counts['gold_master']/1e6:.1f} million cow-days; daily totals above 1,440 minutes were set to missing.</div></div>
       </div>
       <div class="step">
         <div class="step-num" style="background:var(--amber)">3</div>
-        <div><div class="step-title">Lactation window construction</div>
-        <div class="step-desc">DryoffEvent dates replace estimated LactationEnd for 801 of 1,648 windows. Extended 21 days pre-calving for transition cow analysis.</div></div>
+        <div><div class="step-title">Lactations</div>
+        <div class="step-desc">For the clinical cohort, a recorded dry-off date ends {lw_fact['dryoff']:,} of the {lw_fact['n']:,} lactations. Days outside these lactations take their lactation from the calvings in the herd calendar, giving {lact_ctx_txt}. Each lactation starts 21 days before calving.</div></div>
       </div>
       <div class="step">
         <div class="step-num" style="background:var(--amber)">4</div>
-        <div><div class="step-title">159-column GoldMaster join</div>
-        <div class="step-desc">All 7 gold tables joined via left joins — no data dropped. DaysInMilk, LactationPhase, CalvingSeason, PreCalvingWeek derived columns added.</div></div>
+        <div><div class="step-title">One table per cow-day</div>
+        <div class="step-desc">The gold tables are joined to the daily behaviour rows, which are all kept, and days in milk, lactation phase, calving season and week before calving are added ({counts['gold_columns']} columns).</div></div>
       </div>
     </div>
   </div>
  
   <div class="card">
-    <div class="card-title">Rulebook — Declared Columns per Dataset</div>
+    <div class="card-title">Columns declared in the rulebook, per source</div>
     <div id="rulebook-bars" style="padding:0.5rem 0"></div>
   </div>
 </section>
  
 <!-- PROFILE -->
 <section id="profile">
-  <div class="section-eyebrow">Data Quality</div>
-  <div class="section-title">GoldMaster Profile Report</div>
+  <div class="section-eyebrow">Data quality</div>
+  <div class="section-title">Completeness of the gold table</div>
   <p class="section-desc">
-    Null rates for key GoldMaster columns across 2,530,267 rows.
-    High null rates are expected — clinical columns only populate within matched lactation windows,
-    which cover 21.2% of total animal-days.
+    Share of empty values in selected columns of the gold table ({counts['gold_master']:,} rows). Lactation
+    information is available for {gm_fact['lact_pct']}% of rows; clinical and reproductive values exist only within
+    the lactations of the clinical cohort, which cover {gm_fact['cohort_pct']}% of rows.
   </p>
  
   <div class="grid-2">
     <div class="card">
-      <div class="card-title">Null Rate by Column</div>
+      <div class="card-title">Empty values by column</div>
       <div id="null-profile-bars" style="padding:0.25rem 0"></div>
     </div>
     <div class="card">
-      <div class="card-title">Coverage Explanation</div>
+      <div class="card-title">Why values are missing</div>
       <table class="data-table">
-        <thead><tr><th>Column</th><th>Null %</th><th>Expected Reason</th></tr></thead>
+        <thead><tr><th>Column</th><th>Empty</th><th>Reason</th></tr></thead>
         <tbody>
-          <tr><td>DailyEatingMin15</td><td><span class="badge badge-amber">~39%</span></td><td>Animals without 15-min sensor type</td></tr>
-          <tr><td>MaxTHIExternal</td><td><span class="badge badge-amber">~15%</span></td><td>2016 sensor days precede THI coverage (starts 2017)</td></tr>
-          <tr><td>SubclinicalKetosis</td><td><span class="badge badge-red">~82%</span></td><td>Only within matched lactation windows (21.2%)</td></tr>
-          <tr><td>CalciumLevel</td><td><span class="badge badge-red">~82%</span></td><td>Only within matched lactation windows</td></tr>
-          <tr><td>InseminationCount</td><td><span class="badge badge-red">~80%</span></td><td>Only within matched lactation windows</td></tr>
-          <tr><td>LactationStart</td><td><span class="badge badge-amber">~79%</span></td><td>Sensor days outside lactation window boundaries</td></tr>
-          <tr><td>Parity</td><td><span class="badge badge-amber">~79%</span></td><td>Sensor days outside lactation window boundaries</td></tr>
+{null_rows_html}
         </tbody>
       </table>
     </div>
@@ -1381,9 +1493,9 @@ nav a {{ white-space: nowrap; }}
 </div><!-- end .page -->
  
 <footer>
-  <strong>SenseOfSensors</strong> — Precision Dairy Farming Analytics Pipeline<br>
+  <strong>SenseOfSensors</strong>, an open dataset of sensor-based behaviour in dairy cows<br>
   Utrecht University · Cornell University<br>
-  Dataset collected 2016–2021 · Pipeline rebuilt 2026 · 8 commercial dairy farms
+  Sensor data 2016–2020 · Pipeline rebuilt 2026 · 8 commercial dairy farms
 </footer>
  
 <script>
@@ -1511,7 +1623,7 @@ function updateDimChart(beh) {{
   const vals   = chartData.map(r => r[dimBeh] || null);
   const farmLabel = farm === 'all' ? 'all farms' : farmName(farm);
   document.getElementById('dimChartTitle').textContent =
-    `Average ${{dimBeh}} Time — First 100 Days In Milk (${{farmLabel}})`;
+    `Mean ${{dimBeh.toLowerCase()}} time in the first 100 days in milk (${{farmLabel}})`;
   dimChart.data.labels = labels;
   dimChart.data.datasets[0].data = vals;
   dimChart.data.datasets[0].label = dimBeh + ' (min/day)';
@@ -1594,7 +1706,7 @@ function updatePrecalvChart(beh) {{
   const normo = D.precalving.filter(r => r.SubclinicalHypocalcaemia === false);
   const hypo  = D.precalving.filter(r => r.SubclinicalHypocalcaemia === true);
   document.getElementById('precalvTitle').textContent =
-    `${{beh}} — 21 Days Before Calving by Calcium Status`;
+    `${{beh}} in the 21 days before calving, by calcium status`;
   precalvChart.data.labels = normo.map(r => r.DaysInMilk);
   precalvChart.data.datasets[0].data = normo.map(r => r[beh] || null);
   precalvChart.data.datasets[1].data = hypo.map(r => r[beh] || null);
@@ -1774,7 +1886,7 @@ mk('insemChart', {{
   data: {{
     labels: ['0','1','2','3','4','5','6','7','8','9','10+'],
     datasets: [{{ label: 'Lactations',
-      data: [57,578,377,226,130,77,53,32,23,9,6],
+      data: D.insem_dist,
       backgroundColor: ['#c8dfc8','#3a6b4a','#5a9468','#8b6f47',
                          '#c17f2a','#e8a84a','#b03a2e','#b03a2e','#b03a2e','#b03a2e','#b03a2e'],
       borderWidth: 0, borderRadius: 4,
@@ -1792,9 +1904,9 @@ mk('insemChart', {{
  
 // ── Rulebook bars ─────────────────────────────────
 const rbEl = document.getElementById('rulebook-bars');
-[['ReferenceData',64],['SensorData',7],['TemperatureHumidityIndex',13],['CalendarData',7],
- ...((D.milk_curve && D.milk_curve.length) ? [['MilkYield',12]] : [])].forEach(([ds,n]) => {{
-  const pct = Math.round(n/64*100);
+const rbMax = Math.max(...D.rulebook.map(r => r[1]));
+D.rulebook.forEach(([ds,n]) => {{
+  const pct = Math.round(n/rbMax*100);
   rbEl.innerHTML += `
   <div style="margin-bottom:1rem;display:flex;align-items:center;gap:1rem">
     <div style="width:200px;font-size:0.82rem;color:var(--text);font-weight:500">${{ds}}</div>
@@ -1817,7 +1929,7 @@ D.null_profile.forEach(r => {{
   <div style="margin-bottom:1rem">
     <div style="display:flex;justify-content:space-between;margin-bottom:4px">
       <span style="font-size:0.82rem;color:var(--text);font-weight:500">${{r.Column}}</span>
-      <span style="font-size:0.78rem;color:var(--muted)">${{pct}}% null</span>
+      <span style="font-size:0.78rem;color:var(--muted)">${{pct}}% empty</span>
     </div>
     <div class="null-bar">
       <div class="null-fill ${{cls}}" style="width:${{pct}}%"></div>
