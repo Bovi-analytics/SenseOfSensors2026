@@ -1335,11 +1335,11 @@ nav a {{ white-space: nowrap; }}
         <div class="paper-title">A predictive model for hypocalcaemia in dairy cows utilizing behavioural sensor data combined with deep learning</div>
         <div class="paper-meta">van Leerdam, Hut, Liseune, Slavco, Hulsen &amp; Hostens (2024). <em>Computers and Electronics in Agriculture</em> 220: 108877. <a style="color:var(--green)" href="https://doi.org/10.1016/j.compag.2024.108877">doi:10.1016/j.compag.2024.108877</a></div>
         <div class="paper-finding">Predicting (sub)clinical hypocalcaemia from sensor-based behaviour</div>
-        <div class="paper-card">
+      </div>
+      <div class="paper-card">
         <div class="paper-title">Associations between body condition score, locomotion score, and sensor-based time budgets of dairy cattle during the dry period and early lactation</div>
         <div class="paper-meta">Hut, Hostens, Beijaard, van Eerdenburg, Hulsen, Hooijer, Stassen &amp; Nielen (2021). <em>Journal of Dairy Science</em> 104(4): 4746–4763. <a style="color:var(--green)" href="https://doi.org/10.3168/jds.2020-19200">doi:10.3168/jds.2020-19200</a></div>
         <div class="paper-finding">Lameness and body condition change linked to lower eating time in the dry period and early lactation</div>
-      </div>
       </div>
  
       <div style="font-size:0.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin:1.5rem 0 0.75rem">Questions the data could help answer</div>
