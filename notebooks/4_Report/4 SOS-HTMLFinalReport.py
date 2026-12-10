@@ -6,7 +6,7 @@
 ## CELL 1 — Imports and data loading
 
 from pyspark.sql import functions as F
-import json, shutil, os
+import json, shutil, os, re
 
 dbutils.widgets.text("RepoUrl", "https://github.com/Bovi-analytics/SenseOfSensors2026")
 dbutils.widgets.text("DatasetDoi", "")      # e.g. 10.xxxx/yyyy once the dataset is published
@@ -398,6 +398,35 @@ print(f" van Leerdam comparison: {n_replicated} of 4 findings replicated")
 
 # COMMAND ----------
 
+## CELL 2l — Portraits: copy the herd and cow portraits into docs/portraits (optional)
+# Run the two portrait notebooks first; they write PNGs to gold_volume/portraits. Here they are converted to
+# compressed JPEGs next to the page. The newest file per farm is used.
+PORTRAIT_SRC = f"{GOLD_VOLUME}/portraits"
+DOCS_DIR = os.path.normpath(os.path.join(os.getcwd(), "..", "..", "docs"))
+portraits = {"herd": {}, "cow": {}}
+if os.path.isdir(PORTRAIT_SRC) and os.path.isdir(DOCS_DIR):
+    from PIL import Image
+    out_dir = os.path.join(DOCS_DIR, "portraits")
+    os.makedirs(out_dir, exist_ok=True)
+    files = sorted(os.listdir(PORTRAIT_SRC), key=lambda f: os.path.getmtime(os.path.join(PORTRAIT_SRC, f)))
+    for f in files:
+        m_h = re.match(r"HerdPortrait_(Farm_[A-H])\.png$", f)
+        m_c = re.match(r"Portrait_(Farm_[A-H])_.+_Lifetime\.png$", f)
+        if not (m_h or m_c):
+            continue
+        kind, farm = ("herd", m_h.group(1)) if m_h else ("cow", m_c.group(1))
+        name = f"{kind}_{farm}.jpg"
+        im = Image.open(os.path.join(PORTRAIT_SRC, f)).convert("RGB")
+        if im.width > 2400:
+            im = im.resize((2400, round(im.height * 2400 / im.width)), Image.LANCZOS)
+        im.save(os.path.join(out_dir, name), "JPEG", quality=85, optimize=True)
+        portraits[kind][farm] = f"portraits/{name}"
+    print(f" portraits: {len(portraits['herd'])} herd, {len(portraits['cow'])} cow — written to {out_dir}")
+else:
+    print(" portraits: none added (no gold_volume/portraits folder, or not running from the Git folder)")
+
+# COMMAND ----------
+
 ## CELL 3 — Build JSON
 
 def pdf_to_json(df):
@@ -515,6 +544,55 @@ if HAS_MILK:
       <div class="card-title">Milk yield, rumination and eating on the same cow-days</div>
       <div style="position:relative;height:260px"><canvas id="milkBehChart"></canvas></div>
     </div>
+  </div>
+</section>
+"""
+portraits_nav, portraits_section = "", ""
+if portraits["herd"] or portraits["cow"]:
+    DEFAULT_FARM = "Farm_F"     # shown first when the page opens
+    def _first(d):
+        return DEFAULT_FARM if DEFAULT_FARM in d else sorted(d)[0]
+    def _opts(d):
+        return "".join(f'<option value="{v}"{" selected" if k == _first(d) else ""}>{k.replace("_", " ")}</option>'
+                       for k, v in sorted(d.items()))
+    def _card(kind, title, text):
+        d = portraits[kind]
+        if not d:
+            return ""
+        first = d[_first(d)]
+        return f"""
+    <div class="card">
+      <div class="card-title">{title}</div>
+      <div class="controls"><label>Farm:</label>
+        <select onchange="document.getElementById('img_{kind}').src=this.value;
+                          document.getElementById('lnk_{kind}').href=this.value">{_opts(d)}</select>
+        <a id="lnk_{kind}" href="{first}" target="_blank" style="margin-left:auto;font-size:0.8rem;color:var(--green)">Open full size</a>
+      </div>
+      <p style="font-size:0.78rem;color:var(--muted);margin-bottom:0.75rem">{text}</p>
+      <a href="{first}" target="_blank"><img id="img_{kind}" src="{first}" alt="{title}" loading="lazy"
+         style="width:100%;border-radius:8px;border:1px solid var(--border);background:#0e1117"></a>
+    </div>"""
+    portraits_nav = '  <a href="#portraits">Portraits</a>\n'
+    portraits_section = f"""
+<!-- PORTRAITS -->
+<section id="portraits">
+  <div class="section-eyebrow">Portraits</div>
+  <div class="section-title">A herd and a cow, read from the data</div>
+  <p class="section-desc">
+    Both portraits are drawn directly from the released files (SOS24h and SOS2h) with Python, using pandas and
+    matplotlib. In the colour panels each column is one day and each row a two-hour block of that day; the red,
+    green and blue channels carry the minutes spent walking, standing and lying (leg sensor) or eating,
+    ruminating and inactive (neck sensor), so that the daily rhythm, and any change in it, appears as a change in
+    colour. Daily time budgets, milk yield, calvings, clinical events, stage of lactation and the
+    temperature-humidity index are aligned below on the same timeline.
+  </p>
+  <div style="display:flex;flex-direction:column;gap:1.5rem">
+{_card("herd", "The average cow of each herd",
+       "Herd means of complete days, the composition of the herd by stage of lactation, calvings and clinical "
+       "events per week, and average lactation curves and daily rhythms by parity.")}
+{_card("cow", "One cow over her lifetime",
+       "For each farm, the cow with the most complete record: her daily rhythm, behaviour compared with the herd "
+       "mean (dashed), milk yield, blood values, reproduction and stage of lactation.")}
   </div>
 </section>
 """
@@ -918,7 +996,7 @@ nav a {{ white-space: nowrap; }}
   <div class="nav-logo">Sense<span>Of</span>Sensors</div>
   <a href="#access">Data &amp; Code</a>
   <a href="#overview">Overview</a>
-  <a href="#behaviour">Behaviour</a>
+{portraits_nav}  <a href="#behaviour">Behaviour</a>
   <a href="#clinical">Clinical</a>
   <a href="#heat">Heat Stress</a>
   <a href="#repro">Reproduction</a>
@@ -1057,6 +1135,7 @@ nav a {{ white-space: nowrap; }}
   </div>
 </section>
  
+{portraits_section}
 <!-- BEHAVIOUR -->
 <section id="behaviour">
   <div class="section-eyebrow">Time budgets</div>
