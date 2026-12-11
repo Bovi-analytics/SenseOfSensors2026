@@ -105,7 +105,7 @@ def fill_dictionary(path):
     before = ((d["Unit"].isna()) | (d["Description"].isna())).sum()
     for i, r in d.iterrows():
         unit, desc = FILL.get(r["Column"], (None, None))
-        if desc and (r["Description"] is None or str(r["Description"]).strip() in ("", "nan")):
+        if desc:
             d.at[i, "Description"] = desc
         if unit and (r["Unit"] is None or str(r["Unit"]).strip() in ("", "nan")):
             d.at[i, "Unit"] = unit
