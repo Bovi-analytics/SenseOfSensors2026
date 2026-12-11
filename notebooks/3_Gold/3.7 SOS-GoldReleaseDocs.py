@@ -195,3 +195,29 @@ ins = c.where(F.col("ObservationType") == "InseminationEvent")
 kept = ins.where(F.col("del").isNull()).select("HerdIdentifier", "AnimalIdentifier", "day").distinct().withColumn("rekept", F.lit(1))
 (ins.where(F.col("del").isNotNull()).join(kept, ["HerdIdentifier", "AnimalIdentifier", "day"], "left")
     .agg(F.count("*").alias("deleted_inseminations"), F.sum(F.coalesce("rekept", F.lit(0))).alias("same_day_kept_copy_exists")).show())
+
+# COMMAND ----------
+
+OLD_Q = ("Open question: the device daily totals partly suggest timestamps mark the END of each window; "
+         "this build treats them as the START (matching gold). See the device comparison in the build log.")
+NEW_Q = ("Timestamps are treated as the START of each 15-minute window, as in the original analyses. A comparison with "
+         "the device daily totals suggests some may mark the end instead; this would shift a reading by at most "
+         "15 minutes between 2-hour blocks and leaves daily totals practically unchanged (see the build log).")
+for ds in ["SOS24h", "SOS2h"]:
+    p = f"{GOLD}/{ds}/ReadMe.txt"
+    t = dbutils.fs.head(p, 10_000_000)
+    t = t.replace(OLD_Q, NEW_Q)
+    if "ReproEvent (every reproduction event" not in t:
+        t = t.replace("Link with CowID", "ReproEvent (every reproduction event; see below). Link with CowID", 1)
+    dbutils.fs.put(p, t, overwrite=True)
+    print(ds, "open question removed:", OLD_Q not in t, "· ReproEvent listed:", "ReproEvent (every reproduction event" in t)
+
+# COMMAND ----------
+
+p = f"{GOLD}/SOS2h/ReadMe.txt"
+lines = dbutils.fs.head(p, 10_000_000).split("\n")
+i = next((k for k, l in enumerate(lines) if l.startswith("Per farm:")), None)
+if i is not None and "ReproEvent" not in lines[i]:
+    lines[i] = lines[i].rstrip() + " ReproEvent (every reproduction event; see below)."
+    dbutils.fs.put(p, "\n".join(lines), overwrite=True)
+print(lines[i] if i is not None else "No 'Per farm:' line found")
