@@ -56,7 +56,8 @@ display(calendar.groupBy("ObservationType").count().orderBy("ObservationType"))
 
 # Split into two joins:
 # 1. All repro events within lactation window
-# 2. CalvingEvents with extended window (up to 60 days after LactationEnd)
+# 2. The next CalvingEvent: the first calving more than 250 days after LactationStart,
+#    with no upper limit (an upper limit cut off long calving intervals)
 
 REPRO_NON_CALVING = [
     "InseminationEvent", "HeatEvent", "PregnancyCheckEvent",
@@ -90,8 +91,8 @@ repro_in_window = (calendar
          .alias("DaysInMilkAtEvent")
     ))
 
-# CalvingEvents — extended window up to 60 days after LactationEnd
-# to capture the next calving which signals end of reproductive cycle
+# CalvingEvents — any calving more than 250 days after LactationStart;
+# the earliest one is taken as the next calving below
 calving_events = (calendar
     .where(F.col("ObservationType") == "CalvingEvent")
     .alias("c")
@@ -99,10 +100,9 @@ calving_events = (calendar
         lw.alias("lw"),
         (F.col("c.HerdIdentifier")   == F.col("lw.HerdIdentifier")) &
         (F.col("c.AnimalIdentifier") == F.col("lw.AnimalIdentifier")) &
-        # Next calving must be after LactationStart + 100 days minimum
-        # and within 60 days after LactationEnd
-        (F.col("c.EventDate") > F.date_add(F.col("lw.LactationStart"), 100)) &
-        (F.col("c.EventDate") <= F.date_add(F.col("lw.LactationEnd"), 60)),
+        # Next calving: more than 250 days after LactationStart (same rule as the
+        # 250-day calving dedup in 3.38), no upper limit
+        (F.col("c.EventDate") > F.date_add(F.col("lw.LactationStart"), 250)),
         "inner"
     )
     .select(
@@ -212,8 +212,9 @@ print(f"Lactations with reproductive data : {repro_timeline.count():,}")
 # COMMAND ----------
 
 # Calving interval = days between LactationStart and NextCalvingDate
-# Days open = days from LactationStart to first confirmed pregnancy
-# Conception rate proxy = was an insemination followed by a calving?
+# Days open = days from LactationStart to the last insemination before the next calving
+#   (the insemination that led to it); only for lactations followed by a calving
+# Conception at first insemination = one insemination and a next calving
 
 repro_timeline = (repro_timeline
     # Calving interval in days
@@ -222,16 +223,17 @@ repro_timeline = (repro_timeline
                F.datediff(F.col("NextCalvingDate"), F.col("LactationStart")))
     )
 
-    # Days open — days from calving to last insemination
-    # (proxy for days to confirmed pregnancy)
+    # Days open — calving to the last insemination, only when a next calving followed
+    # (without a next calving the last insemination did not necessarily lead to pregnancy)
     .withColumn("DaysOpen",
-        F.when(F.col("LastInseminationDate").isNotNull(),
+        F.when(F.col("LastInseminationDate").isNotNull() & F.col("NextCalvingDate").isNotNull(),
                F.datediff(F.col("LastInseminationDate"), F.col("LactationStart")))
     )
 
     # Conception efficiency — fewer inseminations is better
     .withColumn("ConceptionAtFirstInsemination",
-        F.col("InseminationCount") == 1
+        F.when(F.col("NextCalvingDate").isNotNull() & (F.col("InseminationCount") > 0),
+               F.col("InseminationCount") == 1)
     )
 
     # Reproductive success — did this lactation result in a next calving?
@@ -248,6 +250,13 @@ repro_timeline = (repro_timeline
 
 print("Derived research variables added")
 print(f"Total lactations : {repro_timeline.count():,}")
+
+# COMMAND ----------
+
+# Days open only where it fits a plausible gestation (255–300 days between the last insemination and the next calving)
+repro_timeline = repro_timeline.withColumn(
+    "DaysOpen",
+    F.when((F.col("CalvingIntervalDays") - F.col("DaysOpen")).between(255, 300), F.col("DaysOpen")))
 
 # COMMAND ----------
 
@@ -326,3 +335,14 @@ print(f"  Columns                   : {len(gold_rt.columns):>10,}")
 
 spark.table("senseofsensors_catalog.gold.ReproductiveTimeline") \
     .select("HerdIdentifier").distinct().orderBy("HerdIdentifier").show()
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+rt = spark.table("senseofsensors_catalog.gold.ReproductiveTimeline")
+rt.select(F.count("CalvingIntervalDays").alias("n_CI"),
+          F.expr("percentile(CalvingIntervalDays, array(0.1,0.5,0.9))").alias("CI_p10_p50_p90"),
+          F.count("DaysOpen").alias("n_DO"),
+          F.expr("percentile(DaysOpen, array(0.1,0.5,0.9))").alias("DO_p10_p50_p90"),
+          F.expr("percentile(CalvingIntervalDays - DaysOpen, array(0.1,0.5,0.9))").alias("gestation_p10_p50_p90")
+         ).show(truncate=False)

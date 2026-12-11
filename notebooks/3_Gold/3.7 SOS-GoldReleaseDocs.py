@@ -71,9 +71,9 @@ FILL = {   # Column: (unit, description) — used only where the dictionary is e
     "BcsChangeDryPeriod": ("score", "BcsEndDryPeriod minus BcsStartDryPeriod; negative = condition lost over the dry period"),
     "InseminationCount": ("count", "Number of inseminations in this lactation"),
     "KeepOpenCount": ("count", "Number of 'keep open' (do not breed) registrations in this lactation"),
-    "DaysOpen": ("d", "Days from calving to the last insemination (proxy for days to conception)"),
-    "CalvingIntervalDays": ("d", "Days from this calving to the next calving"),
-    "ConceptionAtFirstInsemination": ("boolean", "Exactly one insemination in this lactation (InseminationCount = 1)"),
+    "DaysOpen": ("d", "Days from calving to the last insemination before the next calving; only filled when a next calving followed and the implied gestation (CalvingIntervalDays - DaysOpen) is 255-300 days"),
+    "CalvingIntervalDays": ("d", "Days from this calving to the next calving (the first calving more than 250 days later)"),
+    "ConceptionAtFirstInsemination": ("boolean", "One insemination in this lactation and a next calving followed; empty when no next calving is recorded"),
     "ReproductiveSuccess": ("boolean", "A next calving is recorded for this lactation"),
     "EarlyFirstInsemination": ("boolean", "First insemination before 50 days in milk"),
     "DailyLegActivity": ("sensor units/d", "Leg activity, daily total"),
@@ -145,7 +145,7 @@ both = (d.select(F.col("DailyLyingMin15").cast("double").alias("lying15"),
 display(both.agg(F.count("*").alias("days_with_both"),
                  F.round(F.expr("percentile(summary, 0.5)"), 1).alias("median_summary"),
                  F.round(F.expr("percentile(lying15, 0.5)"), 1).alias("median_lying15"),
-                 F.round(F.expr("percentile(summary / lying15, 0.5)"), 3).alias("median_ratio"),
+                 F.round(F.expr("percentile(try_divide(summary, lying15), 0.5)"), 3).alias("median_ratio"),
                  F.round(F.corr("summary", "lying15"), 2).alias("correlation")))
 display(d.select(F.col("LyingSummary").cast("double").alias("summary"))
          .where("summary is not null")

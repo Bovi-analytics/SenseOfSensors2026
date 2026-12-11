@@ -1516,7 +1516,7 @@ nav a {{ white-space: nowrap; }}
       <div class="step">
         <div class="step-num" style="background:var(--amber)">1</div>
         <div><div class="step-title">Outlier filter</div>
-        <div class="step-desc">Readings more than three standard deviations from the mean of their observation type were removed before aggregation, following the original analysis code.</div></div>
+        <div class="step-desc">Readings more than three standard deviations from the mean of their observation type were removed before aggregation, following the original analysis code. Lying-bout records and leg-activity readings are exempt, because their high values are real (long bouts, active periods such as heat). The six daily time budgets are computed from the unfiltered 15-minute readings.</div></div>
       </div>
       <div class="step">
         <div class="step-num" style="background:var(--amber)">2</div>

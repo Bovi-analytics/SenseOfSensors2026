@@ -66,6 +66,22 @@ print(f"  ...with 2+ LifeNumbers (handover days)      : {evidence.where(F.size('
 
 # COMMAND ----------
 
+spark.read.format("delta").load("/Volumes/senseofsensors_catalog/gold/gold_volume/DailyBehaviourSummary").count()
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+r = spark.read.format("delta").load("/Volumes/senseofsensors_catalog/silver/silver_volume/ReferenceData")
+r.groupBy("HerdIdentifier").agg(
+    F.count("BHBA1").alias("n"),
+    F.expr("percentile(BHBA1, 0.5)").alias("bhba1_med"),
+    F.expr("percentile(BHBA2, 0.5)").alias("bhba2_med"),
+    F.expr("percentile(DimBhba1, 0.5)").alias("dim1_med"),
+    F.expr("sum(size(filter(Warnings, x -> x like '%BHBA%')))").alias("bhba_warnings")
+).orderBy("HerdIdentifier").show()
+
+# COMMAND ----------
+
 # Cell 3 — Calvings per cow number (CalendarData + ReferenceData) and last-seen dates per cow
 
 cal_ln = F.coalesce(F.col("AttributeMap").getItem("Life number"),

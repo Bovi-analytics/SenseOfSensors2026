@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 dbutils.widgets.text("Catalog", "senseofsensors_catalog")
 dbutils.widgets.text("Farms", "All")                                    # or e.g. "Farm_A,Farm_C"
 dbutils.widgets.dropdown("IdSource", "BestLifeNumberDigits", ["BestLifeNumberDigits", "AnimalIdentifier"])
@@ -442,6 +446,22 @@ readings = (sensor.where(F.col("ObservationType").isin(TYPES) & F.col("HerdIdent
 windows = (readings.groupBy("HerdIdentifier", "AnimalIdentifier", "ObservationType", "EventDay", "BinStartHour", "Win")
                    .agg(F.avg("v").alias("v"), F.count(F.lit(1)).alias("nraw")))
 
+# Neck sensor "no data" days: on some cow-days (Farms C, D, F and G, 2019-2020) every 15-minute neck reading
+# is 0, so eating + ruminating + inactive = 0 for the whole day. A cow cannot spend 0 minutes in all three,
+# so these are missing data, not behaviour. Drop all neck readings (15-min and 2-h) on those cow-days
+# so they come out empty in SOS2h and SOS24h.
+NECK15 = [t for t in ["EatingTimeData15min", "RuminatingTimeData15min", "InactiveTimeData15min"] if t in B15]
+NECK_ALL = NECK15 + list(B2H)
+neck_zero_days = (windows.where(F.col("ObservationType").isin(NECK15))
+                         .groupBy("HerdIdentifier", "AnimalIdentifier", "EventDay")
+                         .agg(F.sum("v").alias("_neck"))
+                         .where(F.col("_neck") == 0)
+                         .select("HerdIdentifier", "AnimalIdentifier", "EventDay", F.lit(True).alias("_neckzero")))
+windows = (windows.join(neck_zero_days, ["HerdIdentifier", "AnimalIdentifier", "EventDay"], "left")
+                  .where(~(F.col("ObservationType").isin(NECK_ALL) & F.col("_neckzero").isNotNull()))
+                  .drop("_neckzero"))
+log(f"Neck 'no data' cow-days (all neck readings 0) set to empty: {neck_zero_days.count():,}")
+
 aggs = [F.sum(F.when(F.col("ObservationType") == t, F.col("v"))).alias(n) for t, n in {**B15, **B2H}.items()]
 aggs.append(F.count(F.when(F.col("ObservationType") == "LyingTimeData", 1)).alias("PostureReadings15min"))
 if "EatingTimeData15min" in B15:
@@ -490,6 +510,15 @@ recomputed_cols = [c for c in RECOMPUTED if c in daily_bins.columns]
 cow_day = (gm_id.drop(*[c for c in recomputed_cols if c in gm_id.columns])
                 .join(daily_bins, ["HerdIdentifier", "CowID", "EventDay"], "left")
                 .select(*[c for c in COW_DAY_COLS if c in gm_id.columns or c in recomputed_cols]))
+
+# The same neck "no data" days also appear as 0 in gold's 2-h and device daily neck totals: empty them too.
+for grp in [["DailyEatingMin2hr", "DailyRuminatingMin2hr", "DailyInactiveMin2hr"],
+            ["DailyEatingMinDay", "DailyRuminatingMinDay", "DailyInactiveMinDay"]]:
+    g = [c for c in grp if c in cow_day.columns]
+    if g:
+        all_zero = sum(F.coalesce(F.col(c), F.lit(0)) for c in g) == 0
+        cow_day = cow_day.select(*[F.when(all_zero, F.lit(None)).otherwise(F.col(c)).alias(c) if c in g
+                                   else F.col(c) for c in cow_day.columns])
 clim24 = (thi_day.where(F.col("HerdIdentifier").isin(FARMS))
                  .withColumnRenamed("MeasurementDate", "EventDay"))
 
@@ -582,3 +611,13 @@ lact.unpersist()
 gm_id.unpersist()
 dbutils.fs.rm(STAGING, recurse=True)
 print("Done. SOS24h and SOS2h written; staging removed.")
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+_read = (spark.read.option("header", True).option("inferSchema", True).csv) if EXT == ".csv" else spark.read.parquet
+cdays = _read(f"{OUT['24h']}/*/CowDay{EXT}")
+cdays.select(
+    F.sum(((F.col("DailyEatingMin15") == 0) & (F.col("DailyRuminatingMin15") == 0) & (F.col("DailyInactiveMin15") == 0)).cast("int")).alias("neck_all_zero_days"),
+    F.expr("percentile(DailyRuminatingMin15, 0.5)").alias("rumination_median"),
+    F.expr("percentile(LyingBouts, array(0.5, 0.9))").alias("bouts_p50_p90")).show(truncate=False)

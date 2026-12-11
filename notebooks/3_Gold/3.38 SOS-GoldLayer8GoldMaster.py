@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 from pyspark.sql import functions as F, Window
 
 dbutils.widgets.text("catalog",       "senseofsensors_catalog")

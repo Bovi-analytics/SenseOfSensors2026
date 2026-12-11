@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 from pyspark.sql import functions as F
 
 dbutils.widgets.text("catalog",       "senseofsensors_catalog")
@@ -31,7 +35,9 @@ print(f"Date range        : {sensor.select(F.min('EventDay').alias('Min'), F.max
 # COMMAND ----------
 
 # 3-standard-deviation outlier filter per ObservationType
-# Only applies to numeric ObservationValue
+# Only applies to numeric ObservationValue.
+# LyingBoutData (one row per lying bout) and LegActivityData (activity per 15 min) are NOT filtered:
+# their high values are real (long bouts, active periods such as heat), and silver already removes impossible values.
 
 summary_stats = (sensor
     .where(F.col("ObservationValue").isNotNull())
@@ -44,6 +50,7 @@ summary_stats = (sensor
 sensor_filtered = (sensor
     .join(F.broadcast(summary_stats), "ObservationType", "left")
     .where(
+        F.col("ObservationType").isin("LyingBoutData", "LegActivityData") |
         F.col("ObservationValue").isNull() |
         F.col("StddevValue").isNull() |
         (F.abs(F.col("ObservationValue") - F.col("AvgValue")) <= 3 * F.col("StddevValue"))
@@ -82,25 +89,18 @@ daily_15min = (sensor_15min
     .agg(
         F.sum(F.when(F.col("ObservationType") == "EatingTimeData15min",
                      F.col("ObservationValue"))).alias("DailyEatingMin15"),
-
         F.sum(F.when(F.col("ObservationType") == "RuminatingTimeData15min",
                      F.col("ObservationValue"))).alias("DailyRuminatingMin15"),
-
         F.sum(F.when(F.col("ObservationType") == "InactiveTimeData15min",
                      F.col("ObservationValue"))).alias("DailyInactiveMin15"),
-
         F.sum(F.when(F.col("ObservationType") == "LyingTimeData",
                      F.col("ObservationValue"))).alias("DailyLyingMin15"),
-
         F.sum(F.when(F.col("ObservationType") == "StandingTimeData",
                      F.col("ObservationValue"))).alias("DailyStandingMin15"),
-
         F.sum(F.when(F.col("ObservationType") == "WalkingTimeData",
                      F.col("ObservationValue"))).alias("DailyWalkingMin15"),
-
         F.sum(F.when(F.col("ObservationType") == "LegActivityData",
                      F.col("ObservationValue"))).alias("DailyLegActivity"),
-
         F.count(F.when(F.col("ObservationType") == "EatingTimeData15min",
                        F.lit(1))).alias("Eating15minWindows"),
         F.count(F.when(F.col("ObservationType") == "LyingTimeData",
@@ -146,65 +146,45 @@ display(daily_2hr.limit(5))
 
 # COMMAND ----------
 
-# These are already daily values — one per animal per day.
-# Pivot each ObservationType into its own column.
+# These are daily values — one per animal per day — except LyingBoutData,
+# which has one row per lying bout: the daily number of bouts is the number of rows
+# (a bout counts on the day it starts, UTC).
 
 OBS_DAILY = [
-    "EatingTimeDataDay",
-    "RuminatingTimeDataDay",
-    "InactiveTimeDataDay",
+    "EatingTimeDataDay", "RuminatingTimeDataDay", "InactiveTimeDataDay",
     "LyingBoutData",
-    "LyingBoutSummaryMeanBoutLength",
-    "LyingBoutSummaryMedianBoutLength",
-    "LyingBoutSummaryMaxBoutLength",
-    "LyingBoutSummaryMinBoutLength",
-    "LyingBoutSummaryNrOfBouts",
-    "LyingBoutSummaryLowerQuartileBoutLength",
+    "LyingBoutSummaryMeanBoutLength", "LyingBoutSummaryMedianBoutLength",
+    "LyingBoutSummaryMaxBoutLength", "LyingBoutSummaryMinBoutLength",
+    "LyingBoutSummaryNrOfBouts", "LyingBoutSummaryLowerQuartileBoutLength",
     "LyingBoutSummaryUpperQuartileBoutLength",
-    "StandupSummary",
-    "LyingSummary",
-    "StandingSummary",
-    "WalkingSummary",
-    "LegActivitySummary",
+    "StandupSummary", "LyingSummary", "StandingSummary", "WalkingSummary", "LegActivitySummary",
 ]
 
 sensor_daily = sensor.where(F.col("ObservationType").isin(OBS_DAILY))
 
+def _first(obs):
+    return F.first(F.when(F.col("ObservationType") == obs, F.col("ObservationValue")))
+
 daily_summary = (sensor_daily
     .groupBy("HerdIdentifier", "AnimalIdentifier", "EventDay")
     .agg(
-        F.first(F.when(F.col("ObservationType") == "EatingTimeDataDay",
-                       F.col("ObservationValue"))).alias("DailyEatingMinDay"),
-        F.first(F.when(F.col("ObservationType") == "RuminatingTimeDataDay",
-                       F.col("ObservationValue"))).alias("DailyRuminatingMinDay"),
-        F.first(F.when(F.col("ObservationType") == "InactiveTimeDataDay",
-                       F.col("ObservationValue"))).alias("DailyInactiveMinDay"),
-        F.first(F.when(F.col("ObservationType") == "LyingBoutData",
-                       F.col("ObservationValue"))).alias("LyingBouts"),
-        F.first(F.when(F.col("ObservationType") == "LyingBoutSummaryMeanBoutLength",
-                       F.col("ObservationValue"))).alias("MeanLyingBoutLength"),
-        F.first(F.when(F.col("ObservationType") == "LyingBoutSummaryMedianBoutLength",
-                       F.col("ObservationValue"))).alias("MedianLyingBoutLength"),
-        F.first(F.when(F.col("ObservationType") == "LyingBoutSummaryMaxBoutLength",
-                       F.col("ObservationValue"))).alias("MaxLyingBoutLength"),
-        F.first(F.when(F.col("ObservationType") == "LyingBoutSummaryMinBoutLength",
-                       F.col("ObservationValue"))).alias("MinLyingBoutLength"),
-        F.first(F.when(F.col("ObservationType") == "LyingBoutSummaryNrOfBouts",
-                       F.col("ObservationValue"))).alias("NrLyingBouts"),
-        F.first(F.when(F.col("ObservationType") == "LyingBoutSummaryLowerQuartileBoutLength",
-                       F.col("ObservationValue"))).alias("LyingBoutLowerQuartile"),
-        F.first(F.when(F.col("ObservationType") == "LyingBoutSummaryUpperQuartileBoutLength",
-                       F.col("ObservationValue"))).alias("LyingBoutUpperQuartile"),
-        F.first(F.when(F.col("ObservationType") == "StandupSummary",
-                       F.col("ObservationValue"))).alias("StandupCount"),
-        F.first(F.when(F.col("ObservationType") == "LyingSummary",
-                       F.col("ObservationValue"))).alias("LyingSummary"),
-        F.first(F.when(F.col("ObservationType") == "StandingSummary",
-                       F.col("ObservationValue"))).alias("StandingSummary"),
-        F.first(F.when(F.col("ObservationType") == "WalkingSummary",
-                       F.col("ObservationValue"))).alias("WalkingSummary"),
-        F.first(F.when(F.col("ObservationType") == "LegActivitySummary",
-                       F.col("ObservationValue"))).alias("LegActivitySummary"),
+        _first("EatingTimeDataDay").alias("DailyEatingMinDay"),
+        _first("RuminatingTimeDataDay").alias("DailyRuminatingMinDay"),
+        _first("InactiveTimeDataDay").alias("DailyInactiveMinDay"),
+        F.when(F.count(F.when(F.col("ObservationType") == "LyingBoutData", 1)) > 0,
+               F.count(F.when(F.col("ObservationType") == "LyingBoutData", 1))).alias("LyingBouts"),
+        _first("LyingBoutSummaryMeanBoutLength").alias("MeanLyingBoutLength"),
+        _first("LyingBoutSummaryMedianBoutLength").alias("MedianLyingBoutLength"),
+        _first("LyingBoutSummaryMaxBoutLength").alias("MaxLyingBoutLength"),
+        _first("LyingBoutSummaryMinBoutLength").alias("MinLyingBoutLength"),
+        _first("LyingBoutSummaryNrOfBouts").alias("NrLyingBouts"),
+        _first("LyingBoutSummaryLowerQuartileBoutLength").alias("LyingBoutLowerQuartile"),
+        _first("LyingBoutSummaryUpperQuartileBoutLength").alias("LyingBoutUpperQuartile"),
+        _first("StandupSummary").alias("StandupCount"),
+        _first("LyingSummary").alias("LyingSummary"),
+        _first("StandingSummary").alias("StandingSummary"),
+        _first("WalkingSummary").alias("WalkingSummary"),
+        _first("LegActivitySummary").alias("LegActivitySummary"),
     ))
 
 print(f"Daily summary rows : {daily_summary.count():,}")
@@ -428,3 +408,17 @@ print("Done. Verifying Volume path...")
 #Confirm Volume path
 spark.read.format("delta").load(f"{GOLD_VOLUME}/DailyBehaviourSummary") \
     .select("HerdIdentifier").distinct().show()
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+raw = (spark.read.format("delta").load("/Volumes/senseofsensors_catalog/silver/silver_volume/SensorData")
+       .where(F.col("ObservationType") == "LegActivityData")
+       .groupBy("HerdIdentifier", "AnimalIdentifier", F.to_date("EventDate").alias("EventDay"))
+       .agg(F.sum("ObservationValue").alias("raw")))
+dbs = spark.read.format("delta").load("/Volumes/senseofsensors_catalog/gold/gold_volume/DailyBehaviourSummary")
+dbs.select(F.expr("percentile(LyingBouts, array(0.5, 0.9))").alias("bouts_p50_p90"),
+           F.max("LyingBouts").alias("bouts_max")).show(truncate=False)
+raw.join(dbs.select("HerdIdentifier", "AnimalIdentifier", "EventDay", "DailyLegActivity"),
+         ["HerdIdentifier", "AnimalIdentifier", "EventDay"]) \
+   .select(F.sum((F.col("raw") != F.col("DailyLegActivity")).cast("int")).alias("days_still_different")).show()
