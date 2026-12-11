@@ -337,9 +337,29 @@ try:
                 "insem": _ai.count(),
                 "dim_first": _med(_ai.where("cast(InseminationNumber as int) = 1"), "DaysInMilk"),
                 "interval": _med(_ai, "DaysSincePreviousInsemination")}
+    # distributions for the charts (all cows)
+    _gap = (_ai.select(F.col("DaysSincePreviousInsemination").cast("int").alias("g"))
+               .where("g BETWEEN 1 AND 90").groupBy("g").count().toPandas().set_index("g")["count"]
+               .reindex(range(1, 91), fill_value=0))
+    ai_gap_dist = [int(v) for v in _gap.values]
+    _dfa = (_ai.where("cast(InseminationNumber as int) = 1")
+               .select((F.floor(F.col("DaysInMilk").cast("int") / 10) * 10).alias("b"))
+               .where("b BETWEEN 0 AND 250").groupBy("b").count().toPandas().set_index("b")["count"]
+               .reindex(range(0, 251, 10), fill_value=0))
+    dim_first_dist = [int(v) for v in _dfa.values]
+    _ipl = (_ai.groupBy("Farm", "CowID", F.coalesce(F.col("LactationStart"), F.col("CalvingDate")).alias("L"))
+               .agg(F.count("*").alias("k"))
+               .withColumn("k", F.least(F.col("k"), F.lit(10))).groupBy("k").count().toPandas()
+               .set_index("k")["count"].reindex(range(1, 11), fill_value=0)) if "CalvingDate" in _ai.columns else None
+    insem_dist_all = [0] + [int(v) for v in _ipl.values] if _ipl is not None else []
+    repro_ev["lact_with_ai"] = sum(insem_dist_all)
+    repro_ev["single_pct"] = round(100 * insem_dist_all[1] / max(1, sum(insem_dist_all))) if insem_dist_all else None
+    _g21 = sum(ai_gap_dist[17:24]); _g42 = sum(ai_gap_dist[38:46]); _gall = max(1, sum(ai_gap_dist))
+    repro_ev["gap21_pct"], repro_ev["gap42_pct"] = round(100 * _g21 / _gall), round(100 * _g42 / _gall)
+    repro_ev["gap_short_pct"] = round(100 * sum(ai_gap_dist[0:4]) / _gall)
 except Exception as e:
     print("ReproEvent not found — run 3.66 first:", str(e)[:120])
-    repro_ev = None
+    repro_ev, ai_gap_dist, dim_first_dist, insem_dist_all = None, [], [], []
 print(" repro events:", repro_ev)
 
 # Identity bridge, lactation windows, glossary, rulebook, GoldMaster coverage
@@ -390,13 +410,18 @@ findings_html = "\n".join(
 
 # Null-profile table rows (from the computed null_profile)
 _reason = {
-    "DailyEatingMin15": "No neck-sensor reading that day", "DailyRuminatingMin15": "No neck-sensor reading that day",
-    "DailyLyingMin15": "No leg-sensor lying reading that day", "MaxTHIExternal": "Climate data start in 2017",
+    "DailyEatingMin15": "No neck-sensor reading that day: neck data start later than leg data on several farms, "
+                        "and days on which the neck system sent only zeros (2019-2020) are left empty",
+    "DailyRuminatingMin15": "No neck-sensor reading that day (as for eating)",
+    "DailyLyingMin15": "No leg-sensor reading that day: no leg data on Farm C in 2020 and Farm E in 2019",
+    "MaxTHIExternal": "Climate data start in 2017",
     "SubclinicalKetosis": "Cohort lactations only, where BHBA was measured",
     "CalciumLevel": "Cohort lactations only, where calcium was measured",
-    "InseminationCount": "Cohort lactations only",
-    "LactationStart": "Day not inside any recorded lactation",
-    "Parity": "Outside a lactation, or a calendar lactation without a cohort lactation to count from",
+    "InseminationCount": "Cohort lactations only; ReproEvent has every insemination for all cows",
+    "LactationStart": "Day outside a recorded lactation: before a cow's first recorded calving, or in the dry period "
+                      "more than 21 days before the next calving",
+    "Parity": "Outside a lactation, or a calendar lactation with no earlier calving recorded to count from; "
+              "ReproEvent.FarmLactationNumber gives the farm's own lactation number",
 }
 def _badge(p):
     return "badge-red" if p > 70 else "badge-amber" if p > 30 else "badge-green"
@@ -465,6 +490,9 @@ data = {
     "milk_curve":     milk_curve,
     "milk_beh":       milk_beh,
     "insem_dist":     insem_dist,
+    "ai_gap_dist":    ai_gap_dist,
+    "dim_first_dist": dim_first_dist,
+    "insem_dist_all": insem_dist_all,
     "rulebook":       rulebook_counts,
 }
 data_json = json.dumps(data, default=str)
@@ -477,6 +505,26 @@ print(f" JSON ready — {len(data_json):,} bytes")
 doi_html = (f'<a class="btn" href="https://doi.org/{DATASET_DOI}">Dataset DOI</a>' if DATASET_DOI
             else '<span class="pending">Dataset DOI: added on publication</span>')
 milk_card_note = (f" Milk recording (MilkDay) is included for {milk_stats['farms']} farms." if HAS_MILK else "")
+repro_ev_charts = (f"""
+  <div class="grid-2" style="margin-top:1.5rem">
+    <div class="card">
+      <div class="card-title">Days between consecutive inseminations, all cows (ReproEvent)</div>
+      <p style="font-size:0.78rem;color:var(--muted);margin-bottom:0.75rem">
+        Of repeat inseminations within 90 days of the previous one, {repro_ev['gap21_pct']}% came after 18 to 24 days and
+        {repro_ev['gap42_pct']}% after 39 to 46 days: one and two oestrous cycles of about 21 days.
+        {repro_ev['gap_short_pct']}% came within 4 days (repeated services in the same heat).
+      </p>
+      <div style="position:relative;height:240px"><canvas id="aiGapChart"></canvas></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Days in milk at first insemination, all cows (ReproEvent)</div>
+      <p style="font-size:0.78rem;color:var(--muted);margin-bottom:0.75rem">
+        Median {repro_ev['dim_first']} days in milk. Lactations with inseminations: {repro_ev['lact_with_ai']:,};
+        {repro_ev['single_pct']}% of them had a single insemination.
+      </p>
+      <div style="position:relative;height:240px"><canvas id="dimFirstChart"></canvas></div>
+    </div>
+  </div>""" if repro_ev and ai_gap_dist else "")
 repro_card = (" A separate file, ReproEvent, lists every insemination, heat, pregnancy check, calving and dry-off."
               if repro_ev else "")
 repro_ev_txt = (f" The file ReproEvent lists every event individually, for all cows: {repro_ev['events']:,} events, "
@@ -1402,6 +1450,7 @@ nav a {{ white-space: nowrap; }}
       </div>
     </div>
   </div>
+{repro_ev_charts}
 </section>
  
 <!-- RESEARCH -->
@@ -1571,7 +1620,9 @@ nav a {{ white-space: nowrap; }}
   <p class="section-desc">
     Share of empty values in selected columns of the gold table ({counts['gold_master']:,} rows). Lactation
     information is available for {gm_fact['lact_pct']}% of rows; clinical and reproductive values exist only within
-    the lactations of the clinical cohort, which cover {gm_fact['cohort_pct']}% of rows.
+    the lactations of the clinical cohort, which cover {gm_fact['cohort_pct']}% of rows. A row exists for every
+    cow-day that appears in any source, and {100 - rel['beh_pct']}% of cow-days in the release have no behaviour reading
+    at all, so empty values are expected: an empty value means that nothing was recorded, never zero.
   </p>
  
   <div class="grid-2">
@@ -2002,6 +2053,33 @@ mk('insemChart', {{
     }}
   }}
 }});
+
+// ── ReproEvent charts (all cows) ──────────────────
+if (D.ai_gap_dist && D.ai_gap_dist.length && document.getElementById('aiGapChart')) {{
+  mk('aiGapChart', {{
+    type: 'bar',
+    data: {{ labels: D.ai_gap_dist.map((_, i) => String(i + 1)),
+      datasets: [{{ label: 'Inseminations', data: D.ai_gap_dist,
+        backgroundColor: D.ai_gap_dist.map((_, i) => (i + 1 >= 18 && i + 1 <= 24) || (i + 1 >= 39 && i + 1 <= 46) ? '#3a6b4a' : '#c8dfc8'),
+        borderWidth: 0, borderRadius: 2 }}] }},
+    options: {{ ...chartDefaults,
+      plugins: {{ ...chartDefaults.plugins, legend:{{display:false}} }},
+      scales: {{ x: {{ title:{{display:true,text:'Days since the previous insemination',color:C.muted}},
+                       grid:{{display:false}}, ticks:{{ autoSkip:true, maxTicksLimit:10 }} }},
+                 y: {{ grid:{{color:'#ede3d4'}} }} }} }}
+  }});
+}}
+if (D.dim_first_dist && D.dim_first_dist.length && document.getElementById('dimFirstChart')) {{
+  mk('dimFirstChart', {{
+    type: 'bar',
+    data: {{ labels: D.dim_first_dist.map((_, i) => String(i * 10)),
+      datasets: [{{ label: 'Lactations', data: D.dim_first_dist, backgroundColor: '#5a9468', borderWidth: 0, borderRadius: 3 }}] }},
+    options: {{ ...chartDefaults,
+      plugins: {{ ...chartDefaults.plugins, legend:{{display:false}} }},
+      scales: {{ x: {{ title:{{display:true,text:'Days in milk at first insemination (10-day bins)',color:C.muted}}, grid:{{display:false}} }},
+                 y: {{ grid:{{color:'#ede3d4'}} }} }} }}
+  }});
+}}
  
 // ── Rulebook bars ─────────────────────────────────
 const rbEl = document.getElementById('rulebook-bars');
