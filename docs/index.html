@@ -484,7 +484,7 @@ nav a { white-space: nowrap; }
     <div class="card access-card">
       <h3>SOS24h: daily data</h3>
       <p>One row per cow per day, with daily time budgets for eating, ruminating, inactive, lying, standing
-         and walking, the stage of lactation, health and reproduction records, and the daily farm climate. Milk recording (MilkDay) is included for 3 farms.</p>
+         and walking, the stage of lactation, health and reproduction records, and the daily farm climate. Milk recording (MilkDay) is included for 3 farms. A separate file, ReproEvent, lists every insemination, heat, pregnancy check, calving and dry-off.</p>
       <span class="pending">Dataset DOI: added on publication</span> 
     </div>
     <div class="card access-card">
@@ -877,7 +877,7 @@ nav a { white-space: nowrap; }
   <p class="section-desc">
     Inseminations, detected heats, pregnancy checks, dry-off and the next calving were taken from the herd
     calendar and assigned to the lactations of the clinical cohort.
-    1,521 of 1,630 lactations have reproductive events.
+    1,521 of 1,630 lactations have reproductive events. The file ReproEvent lists every event individually, for all cows: 43,555 events, including 16,358 inseminations, from 2,932 cows (2012–2020). The first insemination came at a median of 72 days in milk, and the median interval between inseminations was 25 days.
   </p>
 
   <div class="grid-2">
@@ -974,7 +974,7 @@ nav a { white-space: nowrap; }
             <tr><td>Climate</td><td>Daily THI and hours of heat stress, outdoors and indoors</td></tr>
             <tr><td>Clinical</td><td>Calcium, BHBA, BCS, calving type</td></tr>
             <tr><td>Derived flags</td><td>Subclinical ketosis and hypocalcaemia, difficult calving, retained placenta</td></tr>
-            <tr><td>Reproduction</td><td>Inseminations, pregnancy checks, days open, calving interval</td></tr>
+            <tr><td>Reproduction</td><td>Inseminations, pregnancy checks, days open, calving interval; every event in ReproEvent</td></tr>
             <tr><td>Farm notes</td><td>Yes/no flags translated from the farmers' notes</td></tr>
           </tbody>
         </table>
