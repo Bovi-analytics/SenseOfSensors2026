@@ -150,3 +150,48 @@ display(both.agg(F.count("*").alias("days_with_both"),
 display(d.select(F.col("LyingSummary").cast("double").alias("summary"))
          .where("summary is not null")
          .agg(F.count("*").alias("days"), F.min("summary"), F.expr("percentile(summary, 0.5)").alias("median"), F.max("summary")))
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+cal = spark.table("senseofsensors_catalog.silver.calendardata")
+cal.groupBy("ObservationType").agg(F.count("*").alias("events"), F.countDistinct("AnimalIdentifier").alias("cows"),
+     F.min("EventDate").alias("first"), F.max("EventDate").alias("last")).orderBy(F.desc("events")).show(truncate=False)
+(cal.select("ObservationType", F.explode(F.map_keys("AttributeMap")).alias("field"))
+    .groupBy("ObservationType", "field").count().orderBy("ObservationType", F.desc("count")).show(80, truncate=False))
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+cal = spark.table("senseofsensors_catalog.silver.calendardata")
+a = F.col("AttributeMap")
+cal.groupBy("ObservationType").agg(
+    F.count("*").alias("events"),
+    F.sum(F.when(F.trim(a["Deleted datetime"]).isin("", "null") | a["Deleted datetime"].isNull(), 0).otherwise(1)).alias("deleted"),
+    F.sum(F.when(F.trim(a["Cycle number"]).isin("", "null") | a["Cycle number"].isNull(), 0).otherwise(1)).alias("with_cycle_nr"),
+    F.sum(F.when(F.trim(a["Pregnancy check result"]).isin("", "null") | a["Pregnancy check result"].isNull(), 0).otherwise(1)).alias("with_result")
+).orderBy(F.desc("events")).show(truncate=False)
+(cal.where(F.col("ObservationType") == "PregnancyCheckEvent")
+    .groupBy(a["Pregnancy check result"].alias("result")).count().orderBy(F.desc("count")).show(truncate=False))
+(cal.where(F.col("ObservationType") == "CustomEvent").select("ObservationValue").groupBy("ObservationValue").count()
+    .orderBy(F.desc("count")).show(20, truncate=False))
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+cal = spark.table("senseofsensors_catalog.silver.calendardata")
+a = F.col("AttributeMap")
+c = (cal.withColumn("del", F.to_timestamp(a["Deleted datetime"]))
+        .withColumn("day", F.to_date("EventDate")))
+d = c.where(F.col("del").isNotNull()).withColumn("lag_days", F.datediff("del", "day"))
+# 1. How long after the event was it "deleted"?
+d.groupBy("ObservationType").agg(F.count("*").alias("deleted"),
+    F.expr("percentile(lag_days, array(0.1, 0.5, 0.9))").alias("days_after_event_p10_p50_p90"),
+    F.sum((F.col("lag_days") <= 1).cast("int")).alias("deleted_within_1_day")).show(truncate=False)
+# 2. Many records deleted at the same moment = system archiving, not a person correcting
+d.groupBy(F.date_trunc("hour", "del").alias("deleted_at")).count().orderBy(F.desc("count")).show(10, truncate=False)
+# 3. Deleted insemination with a non-deleted insemination for the same cow on the same day = re-entered correction
+ins = c.where(F.col("ObservationType") == "InseminationEvent")
+kept = ins.where(F.col("del").isNull()).select("HerdIdentifier", "AnimalIdentifier", "day").distinct().withColumn("rekept", F.lit(1))
+(ins.where(F.col("del").isNotNull()).join(kept, ["HerdIdentifier", "AnimalIdentifier", "day"], "left")
+    .agg(F.count("*").alias("deleted_inseminations"), F.sum(F.coalesce("rekept", F.lit(0))).alias("same_day_kept_copy_exists")).show())

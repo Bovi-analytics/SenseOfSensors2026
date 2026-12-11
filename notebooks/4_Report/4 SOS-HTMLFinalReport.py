@@ -72,7 +72,6 @@ farm_stats = (dbs
     .orderBy("HerdIdentifier")
     .toPandas())
 print(f" farm_stats: {len(farm_stats)} farms")
- 
 
 # COMMAND ----------
 
@@ -326,6 +325,23 @@ repro_fact["inseminated"] = sum(insem_dist[1:])
 repro_fact["single_pct"] = round(100 * insem_dist[1] / max(1, repro_fact["inseminated"]))
 repro_fact["ten_plus"] = insem_dist[10]
 
+# Reproduction events (ReproEvent, from 3.66): every herd-calendar event, all cows
+try:
+    _re = _read_export("ReproEvent")
+    _ai = _re.where("EventType = 'Insemination'")
+    _r = _re.agg(F.count("*").alias("n"), F.countDistinct("Farm", "CowID").alias("cows"),
+                 F.min("EventDay").alias("first"), F.max("EventDay").alias("last")).first()
+    _med = lambda df, c: int(round(float(df.where(F.col(c).isNotNull() & (F.col(c) != ""))
+                                         .select(F.expr(f"percentile(cast({c} as double), 0.5)")).first()[0])))
+    repro_ev = {"events": _r["n"], "cows": _r["cows"], "years": f"{str(_r['first'])[:4]}–{str(_r['last'])[:4]}",
+                "insem": _ai.count(),
+                "dim_first": _med(_ai.where("cast(InseminationNumber as int) = 1"), "DaysInMilk"),
+                "interval": _med(_ai, "DaysSincePreviousInsemination")}
+except Exception as e:
+    print("ReproEvent not found — run 3.66 first:", str(e)[:120])
+    repro_ev = None
+print(" repro events:", repro_ev)
+
 # Identity bridge, lactation windows, glossary, rulebook, GoldMaster coverage
 _bt = bridge_stats["count"].sum()
 _nomatch = int(bridge_stats.loc[bridge_stats["JoinMethod"] == "NoMatch", "count"].sum())
@@ -461,6 +477,12 @@ print(f" JSON ready — {len(data_json):,} bytes")
 doi_html = (f'<a class="btn" href="https://doi.org/{DATASET_DOI}">Dataset DOI</a>' if DATASET_DOI
             else '<span class="pending">Dataset DOI: added on publication</span>')
 milk_card_note = (f" Milk recording (MilkDay) is included for {milk_stats['farms']} farms." if HAS_MILK else "")
+repro_card = (" A separate file, ReproEvent, lists every insemination, heat, pregnancy check, calving and dry-off."
+              if repro_ev else "")
+repro_ev_txt = (f" The file ReproEvent lists every event individually, for all cows: {repro_ev['events']:,} events, "
+                f"including {repro_ev['insem']:,} inseminations, from {repro_ev['cows']:,} cows ({repro_ev['years']}). "
+                f"The first insemination came at a median of {repro_ev['dim_first']} days in milk, and the median "
+                f"interval between inseminations was {repro_ev['interval']} days." if repro_ev else "")
 milk_hero = (f" Daily milk yield was also recorded on {milk_stats['farms']} of the farms." if HAS_MILK else "")
 milk_topic = ", milk yield" if HAS_MILK else ""
 n_datasets = 5 if HAS_MILK else 4
@@ -484,7 +506,7 @@ access_section = f"""
     <div class="card access-card">
       <h3>SOS24h: daily data</h3>
       <p>One row per cow per day, with daily time budgets for eating, ruminating, inactive, lying, standing
-         and walking, the stage of lactation, health and reproduction records, and the daily farm climate.{milk_card_note}</p>
+         and walking, the stage of lactation, health and reproduction records, and the daily farm climate.{milk_card_note}{repro_card}</p>
       {doi_html} {bovidaeta_html}
     </div>
     <div class="card access-card">
@@ -1351,7 +1373,7 @@ nav a {{ white-space: nowrap; }}
   <p class="section-desc">
     Inseminations, detected heats, pregnancy checks, dry-off and the next calving were taken from the herd
     calendar and assigned to the lactations of the clinical cohort.
-    {repro_fact['with_event']:,} of {repro_fact['lact']:,} lactations have reproductive events.
+    {repro_fact['with_event']:,} of {repro_fact['lact']:,} lactations have reproductive events.{repro_ev_txt}
   </p>
  
   <div class="grid-2">
@@ -1448,7 +1470,7 @@ nav a {{ white-space: nowrap; }}
             <tr><td>Climate</td><td>Daily THI and hours of heat stress, outdoors and indoors</td></tr>
             <tr><td>Clinical</td><td>Calcium, BHBA, BCS, calving type</td></tr>
             <tr><td>Derived flags</td><td>Subclinical ketosis and hypocalcaemia, difficult calving, retained placenta</td></tr>
-            <tr><td>Reproduction</td><td>Inseminations, pregnancy checks, days open, calving interval</td></tr>
+            <tr><td>Reproduction</td><td>Inseminations, pregnancy checks, days open, calving interval; every event in ReproEvent</td></tr>
             <tr><td>Farm notes</td><td>Yes/no flags translated from the farmers' notes</td></tr>
           </tbody>
         </table>
@@ -2065,6 +2087,7 @@ if (D.milk_curve && D.milk_curve.length) {{
 </html>"""
 
 # COMMAND ----------
+
 
 with open('/tmp/SOS_Report.html', 'w', encoding='utf-8') as f:
     f.write(html)
