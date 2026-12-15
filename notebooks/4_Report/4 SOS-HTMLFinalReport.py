@@ -30,6 +30,21 @@ rb   = spark.table(f"{SILVER_SCHEMA}.Rulebook")
 cal  = spark.table(f"{SILVER_SCHEMA}.calendardata")
  
 print("✅ All tables loaded")
+
+# Behaviour for the charts: the six daily time budgets of the release (SOS24h), on complete days only
+# (all 96 fifteen-minute readings of that sensor). Gold keeps its own values for the counts and the data-quality panel.
+_BEH = ["DailyEatingMin15", "DailyRuminatingMin15", "DailyInactiveMin15", "DailyLyingMin15", "DailyStandingMin15", "DailyWalkingMin15"]
+_rel = (spark.read.option("header", True).csv(f"{GOLD_VOLUME}/SOS24h/*/CowDay.csv")
+        .select("HerdIdentifier", F.col("CowID").cast("string").alias("_CowID"), F.to_date("EventDay").alias("EventDay"),
+                F.col("Eating15minWindows").cast("int").alias("_ew"), F.col("Lying15minWindows").cast("int").alias("_lw"),
+                *[F.col(c).cast("double").alias("_r_" + c) for c in _BEH]))
+gmb = (gm.withColumn("_CowID", F.coalesce(F.col("BestLifeNumberDigits"), F.col("AnimalIdentifier")).cast("string"))
+         .join(_rel, ["HerdIdentifier", "_CowID", "EventDay"], "left"))
+for _c in _BEH:
+    _ok = "_ew" if _c in ("DailyEatingMin15", "DailyRuminatingMin15", "DailyInactiveMin15") else "_lw"
+    gmb = gmb.withColumn(_c, F.when(F.col(_ok) == 96, F.col("_r_" + _c)))
+gmb = gmb.drop(*["_r_" + c for c in _BEH], "_ew", "_lw", "_CowID").cache()
+print(f"  Behaviour rows from the release on complete days: {gmb.where(F.col('DailyLyingMin15').isNotNull()).count():,}")
 print(f"  GoldMaster      : {gm.count():,} rows")
 print(f"  LactationWindows: {lw.count():,} rows")
 print(f"  DailyBehaviour  : {dbs.count():,} rows")
@@ -108,7 +123,7 @@ print(f" parity_beh: {len(parity_beh)} parities")
 
 ## CELL 2e — Pre-calving behaviour
 
-precalving = (gm
+precalving = (gmb
     .where(
         F.col("DaysInMilk").between(-21, -1) &
         F.col("SubclinicalHypocalcaemia").isNotNull()
@@ -135,7 +150,7 @@ print(f" precalving: {len(precalving)} rows")
 
 ## CELL 2g — DIM trend
 
-dim_trend = (gm
+dim_trend = (gmb
     .where(F.col("DaysInMilk").between(0, 100) & F.col("DailyEatingMin15").isNotNull())
     .groupBy("DaysInMilk")
     .agg(
@@ -202,7 +217,7 @@ null_profile = gm.select(
 null_profile.columns = ["Column","NullPct"]
  
 # Behaviour by farm — per DIM for dynamic farm filter
-farm_dim = (gm
+farm_dim = (gmb
     .where(F.col("DaysInMilk").between(0,60) & F.col("DailyEatingMin15").isNotNull())
     .groupBy("HerdIdentifier","DaysInMilk")
     .agg(
@@ -362,6 +377,31 @@ except Exception as e:
     repro_ev, ai_gap_dist, dim_first_dist, insem_dist_all = None, [], [], []
 print(" repro events:", repro_ev)
 
+# Cows per farm from the release (CowID); the gold count of sensor animal numbers includes reused numbers
+_cows = _read_export("CowDay").groupBy("Farm").agg(F.countDistinct("CowID").alias("n")).toPandas()
+farm_stats["Animals"] = farm_stats["HerdIdentifier"].map(dict(zip(_cows["Farm"], _cows["n"]))).fillna(0).astype(int)
+print(" cows per farm:", dict(zip(farm_stats["HerdIdentifier"], farm_stats["Animals"])))
+
+
+# Behaviour by parity from the release, complete days only (all 96 readings of that sensor), parity 4 and higher combined
+_cd = (_read_export("CowDay")
+       .select("Farm", "CowID", F.col("Parity").cast("int").alias("P"),
+               *[F.col(c).cast("double").alias(c) for c in ["DailyEatingMin15", "DailyLyingMin15", "DailyRuminatingMin15", "DailyWalkingMin15"]],
+               F.col("Eating15minWindows").cast("int").alias("ew"), F.col("Lying15minWindows").cast("int").alias("lw"))
+       .where(F.col("P").isNotNull())
+       .withColumn("ParityGroup", F.when(F.col("P") >= 4, F.lit("4+")).otherwise(F.col("P").cast("string"))))
+parity_beh = (_cd.groupBy("ParityGroup")
+              .agg(F.round(F.avg(F.when(F.col("ew") == 96, F.col("DailyEatingMin15"))), 1).alias("Eating"),
+                   F.round(F.avg(F.when(F.col("lw") == 96, F.col("DailyLyingMin15"))), 1).alias("Lying"),
+                   F.round(F.avg(F.when(F.col("ew") == 96, F.col("DailyRuminatingMin15"))), 1).alias("Ruminating"),
+                   F.round(F.avg(F.when(F.col("lw") == 96, F.col("DailyWalkingMin15"))), 1).alias("Walking"),
+                   F.countDistinct("Farm", "CowID").alias("Cows"))
+              .orderBy("ParityGroup").toPandas().rename(columns={"ParityGroup": "Parity"}))
+_p1, _p4 = parity_beh.iloc[0], parity_beh.iloc[-1]
+parity_txt = ("On complete days, first-parity cows ate {:+.0f}, lay {:+.0f}, ruminated {:+.0f} and walked {:+.0f} minutes a day "
+              "compared with cows in parity 4 and higher.").format(*[_p1[c] - _p4[c] for c in ["Eating", "Lying", "Ruminating", "Walking"]])
+print(parity_beh, "\n", parity_txt)
+
 # Identity bridge, lactation windows, glossary, rulebook, GoldMaster coverage
 _bt = bridge_stats["count"].sum()
 _nomatch = int(bridge_stats.loc[bridge_stats["JoinMethod"] == "NoMatch", "count"].sum())
@@ -519,7 +559,7 @@ repro_ev_charts = (f"""
     <div class="card">
       <div class="card-title">Days in milk at first insemination, all cows (ReproEvent)</div>
       <p style="font-size:0.78rem;color:var(--muted);margin-bottom:0.75rem">
-        Median {repro_ev['dim_first']} days in milk. Lactations with inseminations: {repro_ev['lact_with_ai']:,};
+        Median {repro_ev['dim_first']} days in milk. Lactations and heifer periods with inseminations: {repro_ev['lact_with_ai']:,};
         {repro_ev['single_pct']}% of them had a single insemination.
       </p>
       <div style="position:relative;height:240px"><canvas id="dimFirstChart"></canvas></div>
@@ -1173,7 +1213,7 @@ nav a {{ white-space: nowrap; }}
     <div class="stat-card">
       <div class="stat-label">Calendar events</div>
       <div class="stat-value">{counts['calendar_silver']:,}</div>
-      <div class="stat-sub">Calving, dry-off, insemination, heat, pregnancy check</div>
+      <div class="stat-sub">All herd-calendar records, including births</div>
     </div>
   </div>
  
@@ -1184,8 +1224,8 @@ nav a {{ white-space: nowrap; }}
         <label>Sort by:</label>
         <div class="btn-group">
           <button class="active" onclick="sortFarmDays('farm')">Farm ID</button>
-          <button onclick="sortFarmDays('days')">Days</button>
-          <button onclick="sortFarmDays('animals')">Animals</button>
+          <button onclick="sortFarmDays('days')">Cow-days</button>
+          <button onclick="sortFarmDays('animals')">Cows</button>
         </div>
       </div>
       <div style="position:relative;height:220px">
@@ -1251,7 +1291,7 @@ nav a {{ white-space: nowrap; }}
     <div class="card">
       <div class="card-title">Mean daily minutes by parity</div>
       <p style="font-size:0.78rem;color:var(--muted);margin-bottom:1rem">
-        First-parity cows differ from multiparous cows in most behaviours, as reported by Hut et al. (2022).
+        {parity_txt} Parity 4 and higher are combined; bars show means of complete days.
         Select a behaviour in the legend to show or hide it.
       </p>
       <div style="position:relative;height:300px">
@@ -1619,7 +1659,7 @@ nav a {{ white-space: nowrap; }}
   <div class="section-title">Completeness of the gold table</div>
   <p class="section-desc">
     Share of empty values in selected columns of the gold table ({counts['gold_master']:,} rows). Lactation
-    information is available for {gm_fact['lact_pct']}% of rows; clinical and reproductive values exist only within
+    information is available for {gm_fact['lact_pct']}% of rows; clinical values and the reproduction summary exist only within
     the lactations of the clinical cohort, which cover {gm_fact['cohort_pct']}% of rows. A row exists for every
     cow-day that appears in any source, and {100 - rel['beh_pct']}% of cow-days in the release have no behaviour reading
     at all, so empty values are expected: an empty value means that nothing was recorded, never zero.
@@ -1702,6 +1742,8 @@ function activateBtn(btn) {{
 // ── Farm days chart ───────────────────────────────
 let farmDaysChart;
 let farmDaysSortMode = 'farm';
+const FARM_COLOUR = {{}};
+D.farm_stats.forEach((r, i) => FARM_COLOUR[r.HerdIdentifier] = C.farms[i % C.farms.length]);
  
 function sortFarmDays(mode) {{
   farmDaysSortMode = mode;
@@ -1709,8 +1751,12 @@ function sortFarmDays(mode) {{
   let data = [...D.farm_stats];
   if (mode === 'days')    data.sort((a,b) => b.AnimalDays - a.AnimalDays);
   if (mode === 'animals') data.sort((a,b) => b.Animals - a.Animals);
-  farmDaysChart.data.labels   = data.map(r => farmName(r.HerdIdentifier));
-  farmDaysChart.data.datasets[0].data = data.map(r => r.AnimalDays);
+  const key = mode === 'animals' ? 'Animals' : 'AnimalDays';
+  farmDaysChart.data.labels = data.map(r => farmName(r.HerdIdentifier));
+  farmDaysChart.data.datasets[0].data = data.map(r => r[key]);
+  farmDaysChart.data.datasets[0].label = mode === 'animals' ? 'Cows' : 'Cow-days';
+  farmDaysChart.data.datasets[0].backgroundColor = data.map(r => FARM_COLOUR[r.HerdIdentifier]);
+  farmDaysChart.options.scales.y.ticks.callback = mode === 'animals' ? (v => v) : (v => (v/1000).toFixed(0)+'K');
   farmDaysChart.update('active');
 }}
  
@@ -1807,7 +1853,7 @@ dimChart = mk('dimTrendChart', {{
 mk('parityChart', {{
   type: 'bar',
   data: {{
-    labels: D.parity_beh.map(r => 'Parity ' + r.Parity),
+    labels: D.parity_beh.map(r => ['Parity ' + r.Parity, r.Cows + ' cows']),
     datasets: [
       {{ label:'Eating',     data:D.parity_beh.map(r=>r.Eating),
          backgroundColor:C.green+'bb', borderRadius:3, borderWidth:0 }},
