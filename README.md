@@ -360,6 +360,11 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   herd during the sensor period but outside the clinical study cohort (2016–2018 calvings).
 - **Placeholder animal:** one farm uses a placeholder animal record with parity 9999; it is kept with a null
   life number and excluded from animal-level analysis.
+- **Daily device values:** about 0.1–0.2% of cow-days have two different values of the same daily device summary
+  at the same time; these days are left empty. Until v1.2 these columns were wrongly almost empty (the value of another
+  observation type was taken); v1.2 corrects this.
+- **Split 2-hour neck records:** on many farm-days in 2016–2019 (farms B–H) each 2-hour neck window is stored as two
+  records with the same time that together make up the window; the daily 2-hour totals equal the 15-minute totals.
 - **Foreign-registered cow:** one animal has a different country prefix in its life number than all other
   cows and does not match the ReferenceData entries.
 
@@ -380,6 +385,8 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   scoring dates, calving time, farm-alert dates and types, MPR ketosis checks), 34 columns more.
 - CowDay: eating, ruminating and inactive bouts per day (number, mean length, mean time between bouts).
 - New dataset SOSReadings with every sensor reading.
+- Device daily summary columns (lying-bout lengths, stand-ups, daily summaries) were almost empty in v1.0 and v1.1
+  because of an error in how the daily value was picked; they are now filled.
 - bovidaeta: duplicate calving events removed (one calving per cow per day).
 
 **v1.0 (1 December 2026)** — first release.
