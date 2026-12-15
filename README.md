@@ -32,11 +32,17 @@ Two datasets are exported from the gold layer, each with one folder per farm (`F
 
 | Dataset | Grain | Files per farm |
 |---|---|---|
-| **SOS24h** | one row per cow per day | `CowDay.csv`, `Lactation.csv`, `FarmClimateDay.csv` |
-| **SOS2h** | one row per cow per day per 2-hour bin (12 per day) | `Cow2h.csv`, `Lactation.csv`, `FarmClimate2h.csv` |
+| **SOS24h** | one row per cow per day | `CowDay.csv`, `Lactation.csv`, `FarmClimateDay.csv`, `ReproEvent.csv` |
+| **SOS2h** | one row per cow per day per 2-hour bin (12 per day) | `Cow2h.csv`, `Lactation.csv`, `FarmClimate2h.csv`, `ReproEvent.csv` |
 
 SOS24h also has `MilkDay.csv` for the farms with milk recording: one row per cow per day (days 0–105 of each
 lactation) with daily milk yield and, where measured, fat and protein. It links to `CowDay` on `CowID` + `EventDay`.
+
+`ReproEvent.csv` (both datasets) lists every reproductive event from the herd calendar for all cows, one row per
+event: inseminations, heats, pregnancy checks, calvings and dry-offs (43,555 events from 2,932 cows, 2012–2020).
+Each event carries the lactation it falls in, days since calving, the insemination number within the lactation
+and the farm's own lactation number. Events archived by the farm software are kept; those archived within one
+day of entry are flagged `RemovedWithin1Day`.
 
 Each dataset has a `ReadMe.txt` (notes and build log) and a data dictionary
 (`DataDictionarySOS24h.csv`, `DataDictionarySOS2h.csv`). The 15-minute daily totals in SOS24h are the sums
@@ -59,8 +65,8 @@ The data files are not stored in this repository. They are released in two place
 - Blood calcium and BHBA are LabMeasurement events; health conditions (including those from the farm notes)
   are Diagnosis events. A few farm notes that only repeat another event (for example "calved") are not converted.
 - Milk recording exists for 3 farms only (days 0–105 of each lactation, 2015–2018). It is in the SOS24h table only.
-- Every lactation is a Calving event: the 1,630 clinical-cohort lactations and the lactations taken from the
-  herd calendar (5,945 in total).
+- Calvings are converted once per cow per day; the release has 5,945 lactations and bovidaeta 5,941 Calving events.
+- Pregnancy checks are converted without their result; the result codes are in ReproEvent.
 - Parity is not stored in bovidaeta; it is derived from the recorded calvings and can be lower than the
   recorded parity for cows that calved before the data begin. Use `Parity` in Lactation.csv for the recorded value.
 - Body condition and locomotion scores from the start of the dry period become events only when the dry-off
@@ -118,6 +124,8 @@ notebooks/
 │   ├── 3.41 SOS-GoldLayer9Validation1.py               Replicates published findings as a validation
 │   ├── 3.5  SOS-GoldExportDatasets.py                  Builds the released SOS24h and SOS2h datasets
 │   ├── 3.6  SOS-GoldExportMilk.py                      Adds MilkDay files to SOS24h (no full rebuild)
+│   ├── 3.65 SOS-PlausibilityChecks.py                  Biological plausibility checks on the release
+│   ├── 3.64 SOS-GoldExportReproEvents.py               Adds ReproEvent files to SOS24h and SOS2h
 │   └── 3.7  SOS-GoldReleaseDocs.py                     Licence/citation in the ReadMe files; fills data dictionary gaps
 │
 └── 4_Report/
@@ -270,11 +278,11 @@ changed without touching pipeline code. Each has a `Dataset` column.
 |---|---|---|---|
 | 1 | LactationWindows | cow-lactation | Lactation start/end (actual dry-off dates where available), clinical and composite flags |
 | 2 | AnimalIdentityBridge | sensor animal | Links sensor animals to ReferenceData; resolves life-number formats |
-| 3 | DailyBehaviourSummary | animal-day | 1.2B sensor rows pivoted to daily time budgets; 3-SD outlier filter; days > 1440 min nulled |
+| 3 | DailyBehaviourSummary | animal-day | 1.2B sensor rows pivoted to daily time budgets; 3-SD outlier filter (lying bouts and leg activity exempt); lying bouts counted per day; days > 1440 min nulled |
 | 4 | DailyAnimalIdentity | animal-day | Handles reused cow numbers and sensors moved between cows |
 | 5 | DailyTHISummary | farm-day | Daily THI range, heat-stress hours and cumulative heat load |
 | 6 | ClinicalFlags | cow-lactation | 61 boolean condition flags from free-text farm notes via the glossary |
-| 7 | ReproductiveTimeline | cow-lactation | Insemination, heat, pregnancy check, dry-off, next calving, days open |
+| 7 | ReproductiveTimeline | cow-lactation | Insemination, heat, pregnancy check, dry-off; next calving (first calving > 250 days after the lactation start); days open (last insemination before the next calving, gestation 255–300 days) |
 | 8 | GoldMaster | animal-day | All of the above joined with left joins; ~2.5M rows, 158 columns |
 | 10 | DailyMilkYield | cow-day | Daily milk, fat and protein; repeated records averaged; linked to GoldMaster by life number |
 
@@ -294,13 +302,15 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 2.5           Metadata export to Excel (any time after the rulebooks)
 1.4 → 2.61 → 2.62   MilkYield check, rulebook, cleaning (after ReferenceData silver)
 3.21, 3.22    Gold 1 and 2 (needed by the later gold tables)
-3.33 – 3.37   Gold 3–7 (Gold 3 is heavy, 20–40 min)
+3.33 – 3.37   Gold 3–7 (Gold 3 is heavy, 20–40 min; 3.34 only if Gold 3 row count changed)
+3.39          Copy gold tables to the gold volume (before 3.38, which reads them from the volume)
 3.38          Gold 8 — GoldMaster
-3.39          Copy gold tables to the gold volume
 3.41          Validation against published findings
 3.40          Gold 10 — DailyMilkYield (after GoldMaster)
 3.5           Export SOS24h and SOS2h
 3.6           Add MilkDay files to SOS24h (re-run after every 3.5)
+3.64          Add ReproEvent files to SOS24h and SOS2h (after 3.6)
+3.65          Plausibility checks (after 3.66)
 3.7           Release documentation: licence and citation in ReadMe, data dictionary gaps (re-run after 3.5/3.6)
 4             Project page (docs/index.html)
 ```
@@ -330,6 +340,21 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   life number and excluded from animal-level analysis.
 - **Foreign-registered cow:** one animal has a different country prefix in its life number than all other
   cows and does not match the ReferenceData entries.
+
+---
+## Version history
+
+**v1.1 (17 December 2026)**
+- Lying bouts: now the number of bouts per day (previously the first recorded value of the day).
+- Leg activity and lying bouts are exempt from the 3-SD outlier filter, which had removed real high values.
+- Calving interval: the next calving is the first calving more than 250 days after the lactation start, with no
+  upper limit (previously limited to 60 days after the recorded lactation end).
+- Days open: the last insemination before the next calving, kept only when the implied gestation is 255–300 days.
+- Neck-sensor days on which the system sent only zeros (55,933 cow-days, four farms, 2019–2020) are now empty.
+- New file ReproEvent with every reproductive event for all cows.
+- bovidaeta: duplicate calving events removed (one calving per cow per day).
+
+**v1.0 (1 December 2026)** — first release.
 
 ---
 
