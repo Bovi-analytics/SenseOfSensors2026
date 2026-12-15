@@ -32,17 +32,31 @@ Two datasets are exported from the gold layer, each with one folder per farm (`F
 
 | Dataset | Grain | Files per farm |
 |---|---|---|
-| **SOS24h** | one row per cow per day | `CowDay.csv`, `Lactation.csv`, `FarmClimateDay.csv`, `ReproEvent.csv` |
-| **SOS2h** | one row per cow per day per 2-hour bin (12 per day) | `Cow2h.csv`, `Lactation.csv`, `FarmClimate2h.csv`, `ReproEvent.csv` |
+| **SOS24h** | one row per cow per day | `CowDay.csv`, `Lactation.csv`, `FarmClimateDay.csv`, `FarmClimateHour.csv`, `ReproEvent.csv`, `LyingBout.csv` |
+| **SOS2h** | one row per cow per day per 2-hour bin (12 per day) | `Cow2h.csv`, `Lactation.csv`, `FarmClimate2h.csv`, `FarmClimateHour.csv`, `ReproEvent.csv`, `LyingBout.csv` |
+
+A third dataset, **SOSReadings**, holds every sensor reading as recorded in silver (one row per reading, about
+1.2 billion rows, Parquet, one folder per farm partitioned by `ObservationType`). SOS24h and SOS2h are sums of
+these readings; all three use the same `CowID` and day boundaries (UTC).
 
 SOS24h also has `MilkDay.csv` for the farms with milk recording: one row per cow per day (days 0–105 of each
 lactation) with daily milk yield and, where measured, fat and protein. It links to `CowDay` on `CowID` + `EventDay`.
 
-`ReproEvent.csv` (both datasets) lists every reproductive event from the herd calendar for all cows, one row per
-event: inseminations, heats, pregnancy checks, calvings and dry-offs (43,555 events from 2,932 cows, 2012–2020).
+`ReproEvent.csv` (both datasets) lists every event in the herd calendar for all cows, one row per event:
+inseminations, heats, pregnancy checks, calvings, dry-offs, keep-open registrations, the animals' own births and
+farm-defined custom events (2012–2020).
 Each event carries the lactation it falls in, days since calving, the insemination number within the lactation
 and the farm's own lactation number. Events archived by the farm software are kept; those archived within one
-day of entry are flagged `RemovedWithin1Day`.
+day of entry are flagged `RemovedWithin1Day`; the archiving time itself is `ArchivedDateTime`.
+
+`LyingBout.csv` (both datasets) lists every lying bout recorded by the leg sensor, with its start (UTC) and length.
+`FarmClimateHour.csv` (both datasets) holds every hourly climate reading (temperature, humidity and THI, outdoors and
+indoors where measured), with the logger's local time and the time in UTC.
+
+`Lactation.csv` holds every clinical record of the reference data except identifiers and free text: calving,
+blood values with their sampling dates, body condition and locomotion at dry-off, calving and the examinations
+around weeks 4 and 8, uterus and ovary findings, farm-alert dates and type codes, and MPR ketosis checks.
+The Dutch free-text notes are released as 61 yes/no condition flags, not as text.
 
 Each dataset has a `ReadMe.txt` (notes and build log) and a data dictionary
 (`DataDictionarySOS24h.csv`, `DataDictionarySOS2h.csv`). The 15-minute daily totals in SOS24h are the sums
@@ -111,25 +125,30 @@ notebooks/
 │
 ├── 3_Gold/
 │   ├── 3.1  SOS-GoldLayerInitialAnalysis.py            Checks across the silver datasets
-│   ├── 3.21 SOS-GoldLayer1LactationWindow.py           Gold 1 — LactationWindows
+│   ├── 3.21 SOS-GoldLayer1LactationWindow.ipynb        Gold 1 — LactationWindows (all non-identifying reference columns)
 │   ├── 3.22 SOS-GoldLayer2AnimalIdentityBridge.py      Gold 2 — AnimalIdentityBridge
-│   ├── 3.33 SOS-GoldLayer3DailyBehaviorSummary.py      Gold 3 — DailyBehaviourSummary
+│   ├── 3.33 SOS-GoldLayer3DailyBehaviorSummary.ipynb   Gold 3 — DailyBehaviourSummary
 │   ├── 3.34 SOS-GoldLayer4DailyAnimalIdentity.py       Gold 4 — DailyAnimalIdentity
 │   ├── 3.35 SOS-GoldLayer5DailyTHISummary.py           Gold 5 — DailyTHISummary
 │   ├── 3.36 SOS-GoldLayer6ClinicalFlags.py             Gold 6 — ClinicalFlags
 │   ├── 3.37 SOS-GoldLayer7ReproductiveTimeline.py      Gold 7 — ReproductiveTimeline
-│   ├── 3.38 SOS-GoldLayer8GoldMaster.py                Gold 8 — GoldMaster
+│   ├── 3.38 SOS-GoldLayer8GoldMaster.ipynb             Gold 8 — GoldMaster
 │   ├── 3.39 SOS-GoldLayer9Migration.py                 Copy gold tables to the gold volume
 │   ├── 3.40 SOS-GoldLayer10DailyMilkYield.py           Gold 10 — DailyMilkYield
 │   ├── 3.41 SOS-GoldLayer9Validation1.py               Replicates published findings as a validation
 │   ├── 3.5  SOS-GoldExportDatasets.py                  Builds the released SOS24h and SOS2h datasets
 │   ├── 3.6  SOS-GoldExportMilk.py                      Adds MilkDay files to SOS24h (no full rebuild)
-│   ├── 3.65 SOS-PlausibilityChecks.py                  Biological plausibility checks on the release
-│   ├── 3.64 SOS-GoldExportReproEvents.py               Adds ReproEvent files to SOS24h and SOS2h
-│   └── 3.7  SOS-GoldReleaseDocs.py                     Licence/citation in the ReadMe files; fills data dictionary gaps
+│   ├── 3.61 SOS-GoldExportClimateHour.ipynb            Adds FarmClimateHour files to SOS24h and SOS2h
+│   ├── 3.62 SOS-GoldExportLyingBouts.ipynb             Adds LyingBout files to SOS24h and SOS2h
+│   ├── 3.64 SOS-GoldExportReproEvents.ipynb            Adds ReproEvent files to SOS24h and SOS2h
+│   ├── 3.65 SOS-PlausibilityChecks.ipynb               Plausibility, completeness and pre-push checks on the release
+│   ├── 3.7  SOS-GoldReleaseDocs.ipynb                  Licence/citation in the ReadMe files; data dictionary descriptions
+│   └── 3.8  SOS-GoldExportReadings.ipynb               Builds SOSReadings: every sensor reading (several hours)
 │
 └── 4_Report/
-    └── 4 SOS-HTMLFinalReport.py                        Builds the project page (writes docs/index.html)
+    ├── 4.1 SOS-HerdPortraits.ipynb                     Herd portraits, one per farm
+    ├── 4.2 SOS-CowPortraits.ipynb                      Cow portraits, one cow per farm
+    └── 4.3 SOS-HTMLFinalReport.ipynb                   Builds the project page (writes docs/index.html)
 
 docs/          GitHub Pages site (project report + links to data and code)
 LICENSE-CODE   MIT licence for the code
@@ -137,7 +156,7 @@ LICENSE-DATA   CC BY 4.0 licence for the data
 CITATION.cff   How to cite (GitHub "Cite this repository")
 ```
 
-The notebooks are Databricks source files (`.py` with `# COMMAND ----------` cell separators). Import them
+The notebooks are Databricks notebooks (`.ipynb`, or `.py` source files in which Databricks shows the cells). Import them
 into a Databricks workspace, or open them as plain Python to read them.
 
 ---
@@ -278,12 +297,12 @@ changed without touching pipeline code. Each has a `Dataset` column.
 |---|---|---|---|
 | 1 | LactationWindows | cow-lactation | Lactation start/end (actual dry-off dates where available), clinical and composite flags |
 | 2 | AnimalIdentityBridge | sensor animal | Links sensor animals to ReferenceData; resolves life-number formats |
-| 3 | DailyBehaviourSummary | animal-day | 1.2B sensor rows pivoted to daily time budgets; 3-SD outlier filter (lying bouts and leg activity exempt); lying bouts counted per day; days > 1440 min nulled |
+| 3 | DailyBehaviourSummary | animal-day | 1.2B sensor rows pivoted to daily time budgets; 3-SD outlier filter (lying bouts and leg activity exempt); lying bouts counted per day; days > 1440 min nulled; eating, ruminating and inactive bouts per day |
 | 4 | DailyAnimalIdentity | animal-day | Handles reused cow numbers and sensors moved between cows |
 | 5 | DailyTHISummary | farm-day | Daily THI range, heat-stress hours and cumulative heat load |
 | 6 | ClinicalFlags | cow-lactation | 61 boolean condition flags from free-text farm notes via the glossary |
 | 7 | ReproductiveTimeline | cow-lactation | Insemination, heat, pregnancy check, dry-off; next calving (first calving > 250 days after the lactation start); days open (last insemination before the next calving, gestation 255–300 days) |
-| 8 | GoldMaster | animal-day | All of the above joined with left joins; ~2.5M rows, 158 columns |
+| 8 | GoldMaster | animal-day | All of the above joined with left joins; ~2.5M rows, 170 columns |
 | 10 | DailyMilkYield | cow-day | Daily milk, fat and protein; repeated records averaged; linked to GoldMaster by life number |
 
 **LactationPhase values:** PreCalving (< 0 DIM), EarlyTransition (0–21), EarlyLactation (22–60),
@@ -309,10 +328,13 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 3.40          Gold 10 — DailyMilkYield (after GoldMaster)
 3.5           Export SOS24h and SOS2h
 3.6           Add MilkDay files to SOS24h (re-run after every 3.5)
+3.61, 3.62    Add FarmClimateHour and LyingBout files (after 3.5)
 3.64          Add ReproEvent files to SOS24h and SOS2h (after 3.6)
-3.65          Plausibility checks (after 3.66)
-3.7           Release documentation: licence and citation in ReadMe, data dictionary gaps (re-run after 3.5/3.6)
-4             Project page (docs/index.html)
+3.65          Plausibility, completeness and pre-push checks (after 3.64)
+3.7           Release documentation: licence and citation in ReadMe, data dictionary (re-run after 3.5/3.6)
+3.8           SOSReadings, every sensor reading (several hours; any time after 3.7)
+4.1, 4.2      Herd and cow portraits
+4.3           Project page (docs/index.html)
 ```
 
 ---
@@ -351,7 +373,13 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   upper limit (previously limited to 60 days after the recorded lactation end).
 - Days open: the last insemination before the next calving, kept only when the implied gestation is 255–300 days.
 - Neck-sensor days on which the system sent only zeros (55,933 cow-days, four farms, 2019–2020) are now empty.
-- New file ReproEvent with every reproductive event for all cows.
+- New file ReproEvent with every event of the herd calendar for all cows, including births, custom events and
+  the archiving time.
+- New files LyingBout (every lying bout) and FarmClimateHour (every hourly climate reading).
+- Lactation: all reference columns except identifiers and free text (week 4 and week 8 examinations, sampling and
+  scoring dates, calving time, farm-alert dates and types, MPR ketosis checks), 34 columns more.
+- CowDay: eating, ruminating and inactive bouts per day (number, mean length, mean time between bouts).
+- New dataset SOSReadings with every sensor reading.
 - bovidaeta: duplicate calving events removed (one calving per cow per day).
 
 **v1.0 (1 December 2026)** — first release.
