@@ -128,7 +128,7 @@ notebooks/
 │   ├── 3.21 SOS-GoldLayer1LactationWindow.ipynb        Gold 1 — LactationWindows (all non-identifying reference columns)
 │   ├── 3.22 SOS-GoldLayer2AnimalIdentityBridge.py      Gold 2 — AnimalIdentityBridge
 │   ├── 3.33 SOS-GoldLayer3DailyBehaviorSummary.ipynb   Gold 3 — DailyBehaviourSummary
-│   ├── 3.34 SOS-GoldLayer4DailyAnimalIdentity.py       Gold 4 — DailyAnimalIdentity
+│   ├── 3.34 SOS-GoldLayer4DailyAnimalIdentity.ipynb       Gold 4 — DailyAnimalIdentity
 │   ├── 3.35 SOS-GoldLayer5DailyTHISummary.ipynb          Gold 5 — DailyTHISummary
 │   ├── 3.36 SOS-GoldLayer6ClinicalFlags.ipynb          Gold 6 — ClinicalFlags
 │   ├── 3.37 SOS-GoldLayer7ReproductiveTimeline.ipynb   Gold 7 — ReproductiveTimeline
@@ -136,7 +136,7 @@ notebooks/
 │   ├── 3.39 SOS-GoldLayer9Migration.py                 Copy gold tables to the gold volume
 │   ├── 3.40 SOS-GoldLayer10DailyMilkYield.py           Gold 10 — DailyMilkYield
 │   ├── 3.41 SOS-GoldLayer9Validation1.py               Replicates published findings as a validation
-│   ├── 3.5  SOS-GoldExportDatasets.py                  Builds the released SOS24h and SOS2h datasets
+│   ├── 3.5  SOS-GoldExportDatasets.ipynb               Builds the released SOS24h and SOS2h datasets
 │   ├── 3.6  SOS-GoldExportMilk.py                      Adds MilkDay files to SOS24h (no full rebuild)
 │   ├── 3.61 SOS-GoldExportClimateHour.ipynb            Adds FarmClimateHour files to SOS24h and SOS2h
 │   ├── 3.62 SOS-GoldExportLyingBouts.ipynb             Adds LyingBout files to SOS24h and SOS2h
@@ -321,11 +321,11 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 2.5           Metadata export to Excel (any time after the rulebooks)
 1.4 → 2.61 → 2.62   MilkYield check, rulebook, cleaning (after ReferenceData silver)
 3.21, 3.22    Gold 1 and 2 (needed by the later gold tables)
-3.33 – 3.37   Gold 3–7 (Gold 3 is heavy, 20–40 min; 3.34 only if Gold 3 row count changed)
+3.33 – 3.37   Gold 3–7 (3.33 is heavy, several hours; 3.34 reuses its saved sensor evidence unless RebuildEvidence = Yes)
 3.39          Copy gold tables to the gold volume (before 3.38, which reads them from the volume)
 3.38          Gold 8 — GoldMaster
 3.41          Validation against published findings
-3.40          Gold 10 — DailyMilkYield (after GoldMaster)
+3.40          Gold 10 — DailyMilkYield (after GoldMaster; re-run after every 3.38)
 3.5           Export SOS24h and SOS2h
 3.6           Add MilkDay files to SOS24h (re-run after every 3.5)
 3.61, 3.62    Add FarmClimateHour and LyingBout files (after 3.5)
