@@ -133,7 +133,7 @@ notebooks/
 │   ├── 3.36 SOS-GoldLayer6ClinicalFlags.ipynb          Gold 6 — ClinicalFlags
 │   ├── 3.37 SOS-GoldLayer7ReproductiveTimeline.ipynb   Gold 7 — ReproductiveTimeline
 │   ├── 3.38 SOS-GoldLayer8GoldMaster.ipynb             Gold 8 — GoldMaster
-│   ├── 3.39 SOS-GoldLayer9Migration.py                 Copy gold tables to the gold volume
+│   ├── 3.39 SOS-GoldLayer9Migration.ipynb               Copy gold tables to the gold volume
 │   ├── 3.40 SOS-GoldLayer10DailyMilkYield.py           Gold 10 — DailyMilkYield
 │   ├── 3.41 SOS-GoldLayer9Validation1.py               Replicates published findings as a validation
 │   ├── 3.5  SOS-GoldExportDatasets.ipynb               Builds the released SOS24h and SOS2h datasets
