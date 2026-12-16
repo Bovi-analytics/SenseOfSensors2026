@@ -304,7 +304,7 @@ changed without touching pipeline code. Each has a `Dataset` column.
 | 1 | LactationWindows | cow-lactation | Lactation start/end (actual dry-off dates where available), clinical and composite flags |
 | 2 | AnimalIdentityBridge | sensor animal | Links sensor animals to ReferenceData; resolves life-number formats |
 | 3 | DailyBehaviourSummary | animal-day | 1.2B sensor rows pivoted to daily time budgets; 3-SD outlier filter (lying bouts and leg activity exempt); lying bouts counted per day; days > 1440 min nulled; eating, ruminating and inactive bouts per day |
-| 4 | DailyAnimalIdentity | animal-day | Handles reused cow numbers and sensors moved between cows |
+| 4 | DailyAnimalIdentity | animal-day | Handles reused cow numbers and sensors moved between cows; one cow number per cow per day (copies of the same readings under a second cow number are marked and left out of GoldMaster) |
 | 5 | DailyTHISummary | farm-day | Daily THI range, heat-stress hours and cumulative heat load |
 | 6 | ClinicalFlags | cow-lactation | Flags and values from the farm notes and alerts (rules in 3.36); also ClinicalEvents (one row per alert) |
 | 7 | ReproductiveTimeline | cow-lactation | Insemination, heat, pregnancy check, dry-off; next calving (first calving > 250 days after the lactation start); days open (last insemination before the next calving, gestation 255–300 days) |
@@ -326,8 +326,10 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 2.41 → 2.42   CalendarData rulebook, then cleaning
 2.5           Metadata export to Excel (any time after the rulebooks)
 1.4 → 2.61 → 2.62   MilkYield check, rulebook, cleaning (after ReferenceData silver)
+3.34 cells 1–2  Sensor identity evidence from silver SensorData (once, several hours; 3.21 reads it)
 3.21, 3.22    Gold 1 and 2 (needed by the later gold tables)
-3.33 – 3.37   Gold 3–7 (3.33 is heavy, several hours; 3.34 reuses its saved sensor evidence unless RebuildEvidence = Yes)
+3.33 – 3.37   Gold 3–7 (3.33 is heavy, several hours; 3.36 after 3.21; 3.34 in full after 3.21 and 3.33,
+              reusing the saved sensor evidence unless RebuildEvidence = Yes)
 3.39          Copy gold tables to the gold volume (before 3.38, which reads them from the volume)
 3.38          Gold 8 — GoldMaster
 3.41          Validation against published findings
@@ -402,7 +404,8 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 - Where the reference data gave a calving another life number than the herd-calendar calving, and the sensors on
   that cow number confirm the herd-calendar one, the herd-calendar life number is used (ReferenceRecordCheck
   LifeNumberFromHerdCalendar); without that confirmation the reference value stays and is flagged
-  (LifeNumberDiffersFromHerdCalendar). These cows had lost their dry-off, inseminations and sensor days.
+  (LifeNumberDiffersFromHerdCalendar), as it is when the herd-calendar life number belongs to another cohort
+  calving less than 250 days away. These cows had lost their dry-off, inseminations and sensor days.
 - One cow-day is counted once. On some days one cow was under two cow numbers, mostly the same sensor readings
   stored twice (about 29,000 cow-days, Farms D and G most); the copy is left out of GoldMaster and the export
   files. Where the two rows were different animals, a direct sensor reading of the life number decides, otherwise
