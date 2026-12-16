@@ -130,7 +130,7 @@ notebooks/
 │   ├── 3.33 SOS-GoldLayer3DailyBehaviorSummary.ipynb   Gold 3 — DailyBehaviourSummary
 │   ├── 3.34 SOS-GoldLayer4DailyAnimalIdentity.py       Gold 4 — DailyAnimalIdentity
 │   ├── 3.35 SOS-GoldLayer5DailyTHISummary.py           Gold 5 — DailyTHISummary
-│   ├── 3.36 SOS-GoldLayer6ClinicalFlags.py             Gold 6 — ClinicalFlags
+│   ├── 3.36 SOS-GoldLayer6ClinicalFlags.ipynb          Gold 6 — ClinicalFlags
 │   ├── 3.37 SOS-GoldLayer7ReproductiveTimeline.ipynb   Gold 7 — ReproductiveTimeline
 │   ├── 3.38 SOS-GoldLayer8GoldMaster.ipynb             Gold 8 — GoldMaster
 │   ├── 3.39 SOS-GoldLayer9Migration.py                 Copy gold tables to the gold volume
