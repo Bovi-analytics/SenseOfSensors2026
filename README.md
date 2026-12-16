@@ -411,6 +411,11 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   export kept the more complete row and lost the other sensor's values; the rows are now merged, each value from
   the row that has it, also in the 2-hour bins (3.5). Where the two rows held different rumination or lying
   minutes they were two animals: a direct sensor reading of the life number decides, otherwise neither keeps it (3.34).
+- A cow's identity ends when she leaves: after a recorded death, cull, euthanasia or sale (farm alerts) the sensor
+  system kept writing zero-value records under her cow number and life number until April 2019, and some days held
+  another animal's data. Those days keep their values but no longer carry her identity (JoinMethod AfterRecordedExit;
+  the identity runs on while her own data continues after the alert date). Herd-calendar lactations end at their
+  first dry-off; taking the latest joined two lactations where a calving is missing from the calendar (3.38).
 - Reproduction: duplicate herd-calendar rows (same cow, event and date) are counted once, inseminations before
   21 days in milk (5, recording errors) are left out, and repeat inseminations within 3 days count as one service (3.37).
 - Cows enrolled in the dry period without a calving date in the reference data are kept: the dry-period values
