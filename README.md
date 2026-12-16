@@ -399,6 +399,16 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 - Lactations are now built per cow by life number. Farms gave the number of a cow that left to a new heifer
   (80 cow numbers, 166 lactations); the old rule ended a lactation at the next calving under the same cow number,
   which could be another cow's, and matched dry-offs and herd-calendar events the same way (3.21, 3.36, 3.37).
+- Where the reference data gave a calving another life number than the herd-calendar calving, and the sensors on
+  that cow number confirm the herd-calendar one, the herd-calendar life number is used (ReferenceRecordCheck
+  LifeNumberFromHerdCalendar); without that confirmation the reference value stays and is flagged
+  (LifeNumberDiffersFromHerdCalendar). These cows had lost their dry-off, inseminations and sensor days.
+- One cow-day is counted once. On some days one cow was under two cow numbers, mostly the same sensor readings
+  stored twice (about 29,000 cow-days, Farms D and G most); the copy is left out of GoldMaster and the export
+  files. Where the two rows were different animals, a direct sensor reading of the life number decides, otherwise
+  neither keeps it (3.34).
+- Reproduction: duplicate herd-calendar rows (same cow, event and date) are counted once, inseminations before
+  21 days in milk (5, recording errors) are left out, and repeat inseminations within 3 days count as one service (3.37).
 - Cows enrolled in the dry period without a calving date in the reference data are kept: the dry-period values
   are added to the same calving where it was recorded twice, the calving is taken from the herd calendar where
   it is there, and cows that did not calve in the study (left the herd, died, aborted) are in the Lactation file
