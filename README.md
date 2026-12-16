@@ -396,6 +396,13 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   metritis that was found, graded or treated counts) and ketosis, dead calves as dead cows, and spelling variants, medicines and calving
   details were missed. New columns cover treatments, calving details, calf sex, weight and presentation, afterbirth
   expulsion time and calving-sign times; new file ClinicalEvent holds every dated alert.
+- Lactations are now built per cow by life number. Farms gave the number of a cow that left to a new heifer
+  (80 cow numbers, 166 lactations); the old rule ended a lactation at the next calving under the same cow number,
+  which could be another cow's, and matched dry-offs and herd-calendar events the same way (3.21, 3.36, 3.37).
+- Cows enrolled in the dry period without a calving date in the reference data are kept: the dry-period values
+  are added to the same calving where it was recorded twice, the calving is taken from the herd calendar where
+  it is there, and cows that did not calve in the study (left the herd, died, aborted) are in the Lactation file
+  without a LactationStart. Every cohort lactation is in the Lactation file, also without sensor data.
 - Farm-alert dates and types are empty where the alert has no text (alert 4 on three farms held only 0/1 with
   impossible dates).
 - Lactation: all reference columns except identifiers and free text (week 4 and week 8 examinations, sampling and
