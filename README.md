@@ -32,8 +32,8 @@ Two datasets are exported from the gold layer, each with one folder per farm (`F
 
 | Dataset | Grain | Files per farm |
 |---|---|---|
-| **SOS24h** | one row per cow per day | `CowDay.csv`, `Lactation.csv`, `FarmClimateDay.csv`, `FarmClimateHour.csv`, `ReproEvent.csv`, `LyingBout.csv` |
-| **SOS2h** | one row per cow per day per 2-hour bin (12 per day) | `Cow2h.csv`, `Lactation.csv`, `FarmClimate2h.csv`, `FarmClimateHour.csv`, `ReproEvent.csv`, `LyingBout.csv` |
+| **SOS24h** | one row per cow per day | `CowDay.csv`, `Lactation.csv`, `FarmClimateDay.csv`, `FarmClimateHour.csv`, `ReproEvent.csv`, `LyingBout.csv`, `ClinicalEvent.csv` |
+| **SOS2h** | one row per cow per day per 2-hour bin (12 per day) | `Cow2h.csv`, `Lactation.csv`, `FarmClimate2h.csv`, `FarmClimateHour.csv`, `ReproEvent.csv`, `LyingBout.csv`, `ClinicalEvent.csv` |
 
 A third dataset, **SOSReadings**, holds every sensor reading as recorded in silver (one row per reading, about
 1.2 billion rows, Parquet, one folder per farm partitioned by `ObservationType`). SOS24h and SOS2h are sums of
@@ -56,7 +56,12 @@ indoors where measured), with the logger's local time and the time in UTC.
 `Lactation.csv` holds every clinical record of the reference data except identifiers and free text: calving,
 blood values with their sampling dates, body condition and locomotion at dry-off, calving and the examinations
 around weeks 4 and 8, uterus and ovary findings, farm-alert dates and type codes, and MPR ketosis checks.
-The Dutch free-text notes are released as 61 yes/no condition flags, not as text.
+The Dutch free-text notes and farm alerts are not released as text (they can contain names). They were read in full and
+converted by documented rules (notebook 3.36) into `Note…` columns: yes/no flags for conditions, treatments, calving
+details and outcome, and values such as afterbirth expulsion time, calf weight and the clock times of calving signs.
+The routine week-1/week-2 metritis and ketosis visit entries are counted separately (`NoteRoutineVisitEntries`) and are
+not diagnoses; calf deaths are kept apart from cow deaths. `ClinicalEvent.csv` (both datasets) lists every dated farm
+alert with the conditions, treatments and outcome read from it.
 
 Each dataset has a `ReadMe.txt` (notes and build log) and a data dictionary
 (`DataDictionarySOS24h.csv`, `DataDictionarySOS2h.csv`). The 15-minute daily totals in SOS24h are the sums
@@ -140,6 +145,7 @@ notebooks/
 │   ├── 3.6  SOS-GoldExportMilk.py                      Adds MilkDay files to SOS24h (no full rebuild)
 │   ├── 3.61 SOS-GoldExportClimateHour.ipynb            Adds FarmClimateHour files to SOS24h and SOS2h
 │   ├── 3.62 SOS-GoldExportLyingBouts.ipynb             Adds LyingBout files to SOS24h and SOS2h
+│   ├── 3.63 SOS-GoldExportClinicalEvents.ipynb         Adds ClinicalEvent files to SOS24h and SOS2h
 │   ├── 3.64 SOS-GoldExportReproEvents.ipynb            Adds ReproEvent files to SOS24h and SOS2h
 │   ├── 3.65 SOS-PlausibilityChecks.ipynb               Plausibility, completeness and pre-push checks on the release
 │   ├── 3.7  SOS-GoldReleaseDocs.ipynb                  Licence/citation in the ReadMe files; data dictionary descriptions
@@ -204,7 +210,7 @@ Clinical and management data collected at calving for each cow-lactation record.
 - `CalvingDurationHr` — decimal hours; values with clock-time patterns above 6 h flagged `SuspectedClockTime` but kept
 - `BcsStartDryPeriod` — values above 5 capped at 5.0 (farm scale is 1–5)
 - `CycleWeek8` — free-text pregnancy phrases moved to `ClinicalObservationsOverflow`; numeric part kept
-- `IndividualAttention1–4` — free text; flagged in gold through the translation glossary
+- `IndividualAttention1–4` — free text; converted in gold by the rules of 3.36 (flags per lactation, dated events)
 - Non-numeric values in typed columns are moved to `ClinicalObservationsOverflow` as `"SourceColumn:value; …"`
 
 ### 2. TemperatureHumidityIndex (THI)
@@ -300,7 +306,7 @@ changed without touching pipeline code. Each has a `Dataset` column.
 | 3 | DailyBehaviourSummary | animal-day | 1.2B sensor rows pivoted to daily time budgets; 3-SD outlier filter (lying bouts and leg activity exempt); lying bouts counted per day; days > 1440 min nulled; eating, ruminating and inactive bouts per day |
 | 4 | DailyAnimalIdentity | animal-day | Handles reused cow numbers and sensors moved between cows |
 | 5 | DailyTHISummary | farm-day | Daily THI range, heat-stress hours and cumulative heat load |
-| 6 | ClinicalFlags | cow-lactation | 61 boolean condition flags from free-text farm notes via the glossary |
+| 6 | ClinicalFlags | cow-lactation | Flags and values from the farm notes and alerts (rules in 3.36); also ClinicalEvents (one row per alert) |
 | 7 | ReproductiveTimeline | cow-lactation | Insemination, heat, pregnancy check, dry-off; next calving (first calving > 250 days after the lactation start); days open (last insemination before the next calving, gestation 255–300 days) |
 | 8 | GoldMaster | animal-day | All of the above joined with left joins; ~2.5M rows, 170 columns |
 | 10 | DailyMilkYield | cow-day | Daily milk, fat and protein; repeated records averaged; linked to GoldMaster by life number |
@@ -329,6 +335,7 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 3.5           Export SOS24h and SOS2h
 3.6           Add MilkDay files to SOS24h (re-run after every 3.5)
 3.61, 3.62    Add FarmClimateHour and LyingBout files (after 3.5)
+3.63          Add ClinicalEvent files (after 3.5)
 3.64          Add ReproEvent files to SOS24h and SOS2h (after 3.6)
 3.65          Plausibility, completeness and pre-push checks (after 3.64)
 3.7           Release documentation: licence and citation in ReadMe, data dictionary (re-run after 3.5/3.6)
@@ -384,6 +391,13 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 - New file ReproEvent with every event of the herd calendar for all cows, including births, custom events and
   the archiving time.
 - New files LyingBout (every lying bout) and FarmClimateHour (every hourly climate reading).
+- Farm notes and alerts: read in full and converted by new rules. In v1.0 and v1.1 the flags came from a 94-term
+  list: the routine week-1/2 metritis and ketosis visit entries were counted as metritis (505 lactations; now only
+  metritis that was found, graded or treated counts) and ketosis, dead calves as dead cows, and spelling variants, medicines and calving
+  details were missed. New columns cover treatments, calving details, calf sex, weight and presentation, afterbirth
+  expulsion time and calving-sign times; new file ClinicalEvent holds every dated alert.
+- Farm-alert dates and types are empty where the alert has no text (alert 4 on three farms held only 0/1 with
+  impossible dates).
 - Lactation: all reference columns except identifiers and free text (week 4 and week 8 examinations, sampling and
   scoring dates, calving time, farm-alert dates and types, MPR ketosis checks), 34 columns more.
 - CowDay: eating, ruminating and inactive bouts per day (number, mean length, mean time between bouts).
