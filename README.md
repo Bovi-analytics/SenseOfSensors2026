@@ -304,7 +304,7 @@ changed without touching pipeline code. Each has a `Dataset` column.
 | 1 | LactationWindows | cow-lactation | Lactation start/end (actual dry-off dates where available), clinical and composite flags |
 | 2 | AnimalIdentityBridge | sensor animal | Links sensor animals to ReferenceData; resolves life-number formats |
 | 3 | DailyBehaviourSummary | animal-day | 1.2B sensor rows pivoted to daily time budgets; 3-SD outlier filter (lying bouts and leg activity exempt); lying bouts counted per day; days > 1440 min nulled; eating, ruminating and inactive bouts per day |
-| 4 | DailyAnimalIdentity | animal-day | Handles reused cow numbers and sensors moved between cows; one cow number per cow per day (copies of the same readings under a second cow number are marked and left out of GoldMaster) |
+| 4 | DailyAnimalIdentity | animal-day | Handles reused cow numbers and sensors moved between cows; where one cow is under two cow numbers on a day (SharedLifeNumberDay) the export merges the rows; two different animals with one life number are resolved by the sensor's own reading |
 | 5 | DailyTHISummary | farm-day | Daily THI range, heat-stress hours and cumulative heat load |
 | 6 | ClinicalFlags | cow-lactation | Flags and values from the farm notes and alerts (rules in 3.36); also ClinicalEvents (one row per alert) |
 | 7 | ReproductiveTimeline | cow-lactation | Insemination, heat, pregnancy check, dry-off; next calving (first calving > 250 days after the lactation start); days open (last insemination before the next calving, gestation 255–300 days) |
@@ -406,10 +406,11 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   LifeNumberFromHerdCalendar); without that confirmation the reference value stays and is flagged
   (LifeNumberDiffersFromHerdCalendar), as it is when the herd-calendar life number belongs to another cohort
   calving less than 250 days away. These cows had lost their dry-off, inseminations and sensor days.
-- One cow-day is counted once. On some days one cow was under two cow numbers, mostly the same sensor readings
-  stored twice (about 29,000 cow-days, Farms D and G most); the copy is left out of GoldMaster and the export
-  files. Where the two rows were different animals, a direct sensor reading of the life number decides, otherwise
-  neither keeps it (3.34).
+- One cow-day is one row with all of its data. On about 30,000 days one cow was under two cow numbers, mostly with
+  her data split between them (leg sensor under one, neck sensor under the other; Farms D and G most). Until now the
+  export kept the more complete row and lost the other sensor's values; the rows are now merged, each value from
+  the row that has it, also in the 2-hour bins (3.5). Where the two rows held different rumination or lying
+  minutes they were two animals: a direct sensor reading of the life number decides, otherwise neither keeps it (3.34).
 - Reproduction: duplicate herd-calendar rows (same cow, event and date) are counted once, inseminations before
   21 days in milk (5, recording errors) are left out, and repeat inseminations within 3 days count as one service (3.37).
 - Cows enrolled in the dry period without a calving date in the reference data are kept: the dry-period values
