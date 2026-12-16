@@ -365,6 +365,9 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   observation type was taken); v1.2 corrects this.
 - **Split 2-hour neck records:** on many farm-days in 2016–2019 (farms B–H) each 2-hour neck window is stored as two
   records with the same time that together make up the window; the daily 2-hour totals equal the 15-minute totals.
+- **Climate:** outdoor climate comes from a nearby weather station; Farms A and E, and Farms B and H, share a station
+  (97% identical daily values). From mid-2017 the indoor logger adds a temperature-only row every half hour, so a day
+  has up to 48 climate rows; THI is available once per hour, so heat-stress hours are not double-counted.
 - **Foreign-registered cow:** one animal has a different country prefix in its life number than all other
   cows and does not match the ReferenceData entries.
 
