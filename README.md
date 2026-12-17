@@ -411,6 +411,9 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   export kept the more complete row and lost the other sensor's values; the rows are now merged, each value from
   the row that has it, also in the 2-hour bins (3.5). Where the two rows held different rumination or lying
   minutes they were two animals: a direct sensor reading of the life number decides, otherwise neither keeps it (3.34).
+  LyingBout now takes the bouts of such a day from the same sensor id as CowDay.LyingBouts (3.62), and SOSReadings
+  keeps the readings of both ids, flagging the less complete one (FromSecondSensorId, 3.8); both had left out the
+  second id.
 - One cohort calving date had day and month the wrong way round (3 January read for 1 March 2017; herd calendar,
   dry-off, last insemination and sensors all give 1 March). Such dates are corrected when the herd calendar has the
   calving on the swapped date only (ReferenceRecordCheck CalvingDateDayMonthSwapped, 3.21).
