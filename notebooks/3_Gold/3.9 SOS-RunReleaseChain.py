@@ -1,7 +1,8 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 3.9 Release chain: every gold and export notebook after 3.21, in order
-# MAGIC Run 3.21 by hand first and check its list of changed life numbers. Then run this notebook once (Run all). It runs
+# MAGIC First, by hand: 3.33 cell 0 and its repair cell (daily device values), then 3.21 (check its list of changed life
+# MAGIC numbers). Then run this notebook once (Run all). It runs
 # MAGIC the notebooks below one after the other with their default settings and stops at the first error. Each step
 # MAGIC prints its start, its duration and a link to its own output. 3.8 (SOSReadings) is run by hand afterwards.
 

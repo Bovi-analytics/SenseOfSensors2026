@@ -344,6 +344,7 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 3.65          Plausibility, completeness and pre-push checks (after 3.7, which completes the data dictionary)
 3.8           SOSReadings, every sensor reading (several hours; after 3.65), then 3.65 again
 3.9           Runs 3.36, 3.34, 3.37, 3.39, 3.38, 3.40, 3.5, 3.6, 3.61 to 3.64, 3.7 and 3.65 in this order
+              (after 3.33 and 3.21; the 3.33 repair cell recalculates only the device's daily values)
 4.1, 4.2      Herd and cow portraits
 4.3           Project page (docs/index.html)
 ```
@@ -418,6 +419,14 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   LyingBout now takes the bouts of such a day from the same sensor id as CowDay.LyingBouts (3.62), and SOSReadings
   keeps the readings of both ids, flagging the less complete one (FromSecondSensorId, 3.8); both had left out the
   second id.
+- The device's daily values (daily totals, lying, standing and walking summaries, bout summaries) are no longer cut by
+  gold's 3-standard-deviation filter. It removed real values that cluster around calving (low rumination, many eating
+  and lying bouts; 3 to 9 times more often in the 10 days around calving than otherwise). Lying, standing and walking
+  recorded in seconds (about 8,000 cow-days, mostly August 2016 to February 2017 on six farms; the three add up to
+  86,400 instead of 1,440, or one exceeds 1,500) are converted to minutes; the filter had removed most of them (3.33).
+- Cow2h 2-hour sensor bins hold the record that starts at the bin's start, the larger copy when it is stored twice.
+  Checked against the 15-minute totals of the same 2 hours: right in 100% of complete bins; adding the copies (the old
+  rule) gave bins above 120 min (3.5).
 - CowDay's three 2-hour daily totals (DailyEatingMin2hr and the others) and Eating2hrWindows are now taken from the
   SOS2h bins with every reading, as the 15-minute totals already were. Gold's 3-standard-deviation filter had left out
   normal 2-hour values above about 100 min, so CowDay and Cow2h disagreed on 6.6% of days (3.5).
