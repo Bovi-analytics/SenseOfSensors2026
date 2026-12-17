@@ -117,7 +117,7 @@ print(f"Data dictionary updated: {len(rows)} MilkDay rows")
 # ReadMe: replace the milk section
 s = milk.agg(F.min("EventDay"), F.max("EventDay"), F.countDistinct("LifeNumberDigits"), F.count("*"),
              F.avg(F.col("HasSensorData").cast("int")), F.avg(F.col("MilkFatPct").isNotNull().cast("int"))).first()
-section = [SECTION, "-" * len(SECTION),
+section = [SECTION,
            f"Added: {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M} UTC",
            f"Farms with milk data: {', '.join(FARMS)} (the other farms have no MilkDay file).",
            f"{s[3]:,} cow-days from {s[2]:,} cows, {s[0]} to {s[1]}; days 0-105 of each lactation only.",
