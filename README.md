@@ -414,6 +414,10 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   LyingBout now takes the bouts of such a day from the same sensor id as CowDay.LyingBouts (3.62), and SOSReadings
   keeps the readings of both ids, flagging the less complete one (FromSecondSensorId, 3.8); both had left out the
   second id.
+- ReproEvent keeps every calendar record but flags the same event entered twice on one day (SameDayDuplicate) and
+  numbers inseminations by the rules of the Lactation file: same-day duplicates, inseminations before 21 days after
+  calving and repeats within 3 days are not counted (InseminationNotCounted). The cow is found by "Life number", else
+  "Lifenumber2", as in 3.37 (3.64).
 - One cohort calving date had day and month the wrong way round (3 January read for 1 March 2017; herd calendar,
   dry-off, last insemination and sensors all give 1 March). Such dates are corrected when the herd calendar has the
   calving on the swapped date only (ReferenceRecordCheck CalvingDateDayMonthSwapped, 3.21).
