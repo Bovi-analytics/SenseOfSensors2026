@@ -415,8 +415,8 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   keeps the readings of both ids, flagging the less complete one (FromSecondSensorId, 3.8); both had left out the
   second id.
 - ReproEvent keeps every calendar record but flags the same event entered twice on one day (SameDayDuplicate) and
-  numbers inseminations by the rules of the Lactation file: same-day duplicates, inseminations before 21 days after
-  calving and repeats within 3 days are not counted (InseminationNotCounted). The cow is found by "Life number", else
+  numbers inseminations by the rules of the Lactation file: same-day duplicates, inseminations after the lactation's
+  end, before 21 days after calving and repeats within 3 days are not counted (InseminationNotCounted). The cow is found by "Life number", else
   "Lifenumber2", as in 3.37; events with neither (mostly Farms F and H) are given the cow that had the cow number on
   that day: the cohort lactation of that cow number (as in 3.37), else the sensor identity (3.64).
 - One cohort calving date had day and month the wrong way round (3 January read for 1 March 2017; herd calendar,
