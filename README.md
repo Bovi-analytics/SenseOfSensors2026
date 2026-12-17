@@ -148,8 +148,9 @@ notebooks/
 │   ├── 3.63 SOS-GoldExportClinicalEvents.ipynb         Adds ClinicalEvent files to SOS24h and SOS2h
 │   ├── 3.64 SOS-GoldExportReproEvents.ipynb            Adds ReproEvent files to SOS24h and SOS2h
 │   ├── 3.65 SOS-PlausibilityChecks.ipynb               Plausibility, completeness and pre-push checks on the release
-│   ├── 3.7  SOS-GoldReleaseDocs.ipynb                  Licence/citation in the ReadMe files; data dictionary descriptions
-│   └── 3.8  SOS-GoldExportReadings.ipynb               Builds SOSReadings: every sensor reading (several hours)
+│   ├── 3.7  SOS-GoldReleaseDocs.ipynb                  Licence, known limitations and data dictionary descriptions
+│   ├── 3.8  SOS-GoldExportReadings.ipynb               Builds SOSReadings: every sensor reading (several hours)
+│   └── 3.9  SOS-RunReleaseChain.py                     Runs 3.36 to 3.65 in order after 3.21, stops at the first error
 │
 └── 4_Report/
     ├── 4.1 SOS-HerdPortraits.ipynb                     Herd portraits, one per farm
@@ -339,9 +340,10 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 3.61, 3.62    Add FarmClimateHour and LyingBout files (after 3.5)
 3.63          Add ClinicalEvent files (after 3.5)
 3.64          Add ReproEvent files to SOS24h and SOS2h (after 3.6)
-3.65          Plausibility, completeness and pre-push checks (after 3.64)
-3.7           Release documentation: licence and citation in ReadMe, data dictionary (re-run after 3.5/3.6)
-3.8           SOSReadings, every sensor reading (several hours; any time after 3.7)
+3.7           Release documentation: licence, known limitations, data dictionary (after every export)
+3.65          Plausibility, completeness and pre-push checks (after 3.7, which completes the data dictionary)
+3.8           SOSReadings, every sensor reading (several hours; after 3.65), then 3.65 again
+3.9           Runs 3.36, 3.34, 3.37, 3.39, 3.38, 3.40, 3.5, 3.6, 3.61 to 3.64, 3.7 and 3.65 in this order
 4.1, 4.2      Herd and cow portraits
 4.3           Project page (docs/index.html)
 ```
@@ -416,6 +418,11 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   LyingBout now takes the bouts of such a day from the same sensor id as CowDay.LyingBouts (3.62), and SOSReadings
   keeps the readings of both ids, flagging the less complete one (FromSecondSensorId, 3.8); both had left out the
   second id.
+- CowDay's three 2-hour daily totals (DailyEatingMin2hr and the others) and Eating2hrWindows are now taken from the
+  SOS2h bins with every reading, as the 15-minute totals already were. Gold's 3-standard-deviation filter had left out
+  normal 2-hour values above about 100 min, so CowDay and Cow2h disagreed on 6.6% of days (3.5).
+- JoinMethod values are in PascalCase and every value is explained in the data dictionary (3.34, 3.5).
+- The released ReadMe files have a section on known limitations of the data (3.7).
 - ReproEvent keeps every calendar record but flags the same event entered twice on one day (SameDayDuplicate) and
   numbers inseminations by the rules of the Lactation file: same-day duplicates, inseminations after the lactation's
   end, before 21 days after calving and repeats within 3 days are not counted (InseminationNotCounted). The cow is found by "Life number", else
