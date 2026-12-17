@@ -401,11 +401,13 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 - Lactations are now built per cow by life number. Farms gave the number of a cow that left to a new heifer
   (80 cow numbers, 166 lactations); the old rule ended a lactation at the next calving under the same cow number,
   which could be another cow's, and matched dry-offs and herd-calendar events the same way (3.21, 3.36, 3.37).
-- Where the reference data gave a calving another life number than the herd-calendar calving, and the sensors on
-  that cow number confirm the herd-calendar one, the herd-calendar life number is used (ReferenceRecordCheck
-  LifeNumberFromHerdCalendar); without that confirmation the reference value stays and is flagged
-  (LifeNumberDiffersFromHerdCalendar), as it is when the herd-calendar life number belongs to another cohort
-  calving less than 250 days away. These cows had lost their dry-off, inseminations and sensor days.
+- Where the reference data gave a calving another life number than the herd-calendar calving (within 3 days), or
+  none, and the sensors on that cow number confirm the herd-calendar one, the herd-calendar life number is used
+  (ReferenceRecordCheck LifeNumberFromHerdCalendar); where that herd-calendar calving has no life number, the one
+  life number the sensors on that cow number report around the calving is used (LifeNumberFromSensors). Without
+  that confirmation the reference value stays and is flagged (LifeNumberDiffersFromHerdCalendar), as it is when the
+  new life number belongs to another cohort calving less than 250 days away. These cows had lost their dry-off,
+  inseminations and sensor days.
 - One cow-day is one row with all of its data. On about 30,000 days one cow was under two cow numbers, mostly with
   her data split between them (leg sensor under one, neck sensor under the other; Farms D and G most). Until now the
   export kept the more complete row and lost the other sensor's values; the rows are now merged, each value from
