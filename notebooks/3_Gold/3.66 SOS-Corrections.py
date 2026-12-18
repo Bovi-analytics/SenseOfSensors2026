@@ -119,8 +119,15 @@ young = (F.col("_ln").isNotNull() & F.col("_birth").isNotNull() & ~F.coalesce(F.
 cur = cur.join(births, ["HerdIdentifier", "_ln"], "left").withColumn("_c1", F.coalesce(young, F.lit(False)))
 r1 = cur.where("_c1").agg(F.count("*").alias("d"), F.countDistinct("HerdIdentifier", "_ln").alias("a"),
                           F.sum(F.col("LactationStart").isNotNull().cast("int")).alias("l")).first()
-print(f"1. Rule-assigned days of animals younger than {AGE_LIMIT} days: {r1['d']:,} on {r1['a']:,} animals")
-assert (r1["l"] or 0) == 0, "such a day carries a lactation: stop"
+print(f"1. Rule-assigned days of animals younger than {AGE_LIMIT} days: {r1['d']:,} on {r1['a']:,} animals; "
+      f"of these in a lactation: {r1['l'] or 0:,}")
+# A lactation on such a day cannot be the young animal's: its calving was put on her by the same rule (a calving on
+# the cow number without a life number, December 2026: 63 days, 1 animal). The lactation is cleared with the identity;
+# step 4 then gives these days the lactation of that calving under the cow number, as for any calving without a known cow.
+assert (r1["l"] or 0) <= 500, "more young-animal days in a lactation than expected (63 in December 2026): stop"
+for c in LACT_CTX + DAY_CTX:
+    if c in TYPES:
+        cur = cur.withColumn(c, F.when(F.col("_c1"), F.lit(None).cast(TYPES[c])).otherwise(F.col(c)))
 cur = (cur.withColumn("BestLifeNumberDigits", F.when(F.col("_c1"), F.lit(None).cast(TYPES["BestLifeNumberDigits"])).otherwise(F.col("BestLifeNumberDigits")))
           .withColumn("HasRefData", F.when(F.col("_c1"), F.lit(False)).otherwise(F.col("HasRefData")))
           .withColumn("JoinMethod", F.when(F.col("_c1"), F.lit("BeforeSensorAge")).otherwise(F.col("JoinMethod")))
@@ -248,7 +255,7 @@ lwc = (lw.where("LifeNumberDigits IS NOT NULL AND LactationStart IS NOT NULL")
          .select(F.trim(F.col("HerdIdentifier").cast("string")).alias("HerdIdentifier"), F.col("AnimalIdentifier").cast("string").alias("_aid"),
                  F.to_date("LactationStart").alias("_s"), F.to_date("LactationEnd").alias("_e")))
 found_lw = noln.join(lwc, ["HerdIdentifier", "_aid"]).where("D >= _s AND D <= _e").select("HerdIdentifier", "_aid", "D").distinct()
-found_gm = gm0.where(F.col("BestLifeNumberDigits").isNotNull()).select("HerdIdentifier", F.col("AnimalIdentifier").cast("string").alias("_aid"), F.col("EventDay").alias("D")).distinct()
+found_gm = cur.where("_ln IS NOT NULL").select("HerdIdentifier", "_aid", F.col("EventDay").alias("D")).distinct()   # after step 1
 # the same calving entered with a life number on that cow number within 3 days: the cow is known
 known = (noln.where("ObservationType = 'CalvingEvent'").select("HerdIdentifier", "_aid", "D")
              .join(ev.where("ObservationType = 'CalvingEvent' AND _eln IS NOT NULL").select("HerdIdentifier", "_aid", F.col("D").alias("_d2")), ["HerdIdentifier", "_aid"])
@@ -414,8 +421,14 @@ lact_new = (gl.select("HerdIdentifier", "CowID", "LactationStart", "EventDay",
               .where("_r = 1").drop("_r", "EventDay"))
 lact_new = lact_new.select("HerdIdentifier", "CowID", F.col("LactationStart").cast("string").alias("LactationStart"),
                            *[F.col("_" + c).cast("string").alias(c) for c in LACT_FILE_COLS if c in COLS and c not in ("HerdIdentifier", "CowID", "LactationStart")])
-lost = (la_file.where("LactationSource IN ('ClinicalCohort', 'HerdCalendar')").join(lact_new, ["HerdIdentifier", "CowID", "LactationStart"], "left_anti").count())
-assert lost == 0, f"{lost} lactations of the Lactation file are no longer in GoldMaster: stop"
+lost = la_file.where("LactationSource IN ('ClinicalCohort', 'HerdCalendar')").join(lact_new, ["HerdIdentifier", "CowID", "LactationStart"], "left_anti")
+young_ids = upd.where("_fix LIKE '%BeforeSensorAge%'").select("HerdIdentifier", F.col("AnimalIdentifier").alias("_a"), "EventDay") \
+               .join(gm0.select("HerdIdentifier", F.col("AnimalIdentifier").alias("_a"), "EventDay", cowid(gm0).alias("CowID")), ["HerdIdentifier", "_a", "EventDay"]) \
+               .select("HerdIdentifier", "CowID").distinct()
+bad_lost = lost.join(young_ids, ["HerdIdentifier", "CowID"], "left_anti").count()
+assert bad_lost == 0, f"{bad_lost} lactations of the Lactation file are no longer in GoldMaster: stop"
+lost_pd = lost.select("HerdIdentifier", "CowID", "LactationStart").toPandas()
+print(f"Lactations of a young animal removed (their days now carry the lactation under the cow number): {len(lost_pd)}")
 added = lact_new.join(la_file.select("HerdIdentifier", "CowID", "LactationStart"), ["HerdIdentifier", "CowID", "LactationStart"], "left_anti")
 srcs = {r[0] for r in added.select("LactationSource").distinct().collect()}
 assert srcs <= {"HerdCalendarCowNumber", "HerdCalendarBeforeCohortCalving"}, f"unexpected new lactations {srcs}: stop"
@@ -429,11 +442,12 @@ print(f"Lactations: {len(added_pd):,} new, {len(changed_pd):,} with a changed en
 # COMMAND ----------
 
 KEEP_CHANGES = {"CowID", "JoinMethod", "HasRefData", "LactationEnd", "LactationLengthDays", "LactationEndSource"}
+ON_IDENTITY_CHANGE = set(LACT_CTX + DAY_CTX + ["DayRelCalving"])    # a day that moves to another cow takes her lactation
 
-def patch(path, keycols, mapping, must_all, write, append_rows=None):
+def patch(path, keycols, mapping, must_all, write, append_rows=None, delete_keys=()):
     """mapping: key (as in the file) -> {column: new value}. A cell may change only from empty, or if it is in KEEP_CHANGES.
     Line by line; lines that are not changed are written back exactly."""
-    seen, n, changed = set(), 0, 0
+    seen, n, changed, deleted = set(), 0, 0, set()
     targets = {tuple(v.get(c, k[j]) for j, c in enumerate(keycols)): k for k, v in mapping.items()
                if "CowID" in v and v["CowID"] != k[keycols.index("CowID")]}
     clash = []
@@ -450,15 +464,20 @@ def patch(path, keycols, mapping, must_all, write, append_rows=None):
             key = tuple(f[i] for i in ki)
             if key in targets:
                 clash.append(key)
+            if key in delete_keys:
+                deleted.add(key)
+                continue
             upd_ = mapping.get(key)
             if upd_:
                 seen.add(key)
+                moved = "CowID" in upd_ and upd_["CowID"] != key[keycols.index("CowID")]
                 for c, v in upd_.items():
                     if c not in hdr:
                         continue
                     i = hdr.index(c)
                     if f[i] != v:
-                        assert f[i] == "" or c in KEEP_CHANGES, f"{path}: {c} would change from {f[i]!r} to {v!r}: stop"
+                        assert f[i] == "" or c in KEEP_CHANGES or (moved and c in ON_IDENTITY_CHANGE), \
+                            f"{path}: {c} would change from {f[i]!r} to {v!r}: stop"
                         assert "," not in v and '"' not in v, f"{path}: value with a comma or quote: stop"
                         f[i] = v
                 nl = ",".join(f) + "\n"
@@ -478,17 +497,19 @@ def patch(path, keycols, mapping, must_all, write, append_rows=None):
     assert not clash, f"{path}: {len(clash)} new CowIDs already used on that day: stop"
     if must_all:
         assert len(seen) == len(mapping), f"{path}: {len(seen)} of {len(mapping)} rows found: stop"
+    assert len(deleted) == len(set(delete_keys)), f"{path}: {len(deleted)} of {len(set(delete_keys))} rows to delete found: stop"
     name = path.split("/gold_volume/")[1]
     if not write:
-        print(f"  checked {name}: rows {n:,}, matched {len(seen):,} of {len(mapping):,}, to add {added_n:,}")
+        print(f"  checked {name}: rows {n:,}, matched {len(seen):,} of {len(mapping):,}, to add {added_n:,}, to delete {len(deleted):,}")
         return
     bak = path.replace(G, f"{G}/_work/CorrectionsBackup")
     os.makedirs(os.path.dirname(bak), exist_ok=True)
     shutil.copyfile(path, bak)
     shutil.move(path + ".tmp", path)
-    print(f"  {name}: rows {n:,} -> {n + added_n:,}, rows changed {changed:,}, matched {len(seen):,} of {len(mapping):,}")
+    print(f"  {name}: rows {n:,} -> {n + added_n - len(deleted):,}, rows changed {changed:,}, deleted {len(deleted):,}, "
+          f"matched {len(seen):,} of {len(mapping):,}")
 
-farms = sorted(set(mp["HerdIdentifier"]) | set(added_pd["HerdIdentifier"]) | set(changed_pd["HerdIdentifier"]))
+farms = sorted(set(mp["HerdIdentifier"]) | set(added_pd["HerdIdentifier"]) | set(changed_pd["HerdIdentifier"]) | set(lost_pd["HerdIdentifier"]))
 COW2H = ["CowID", "Parity", "LactationStart", "DaysInMilk", "DayRelCalving", "LactationPhase"]
 for write in (False, True):
     print("Writing:" if write else "Checking (nothing written yet):")
@@ -505,5 +526,6 @@ for write in (False, True):
             lm = {(r["HerdIdentifier"], r["CowID"], r["LactationStart"]): {c: r[c] for c in ("LactationEnd", "LactationLengthDays", "LactationEndSource")}
                   for _, r in changed_pd[changed_pd["HerdIdentifier"] == farm].iterrows()}
             rows_add = [r.to_dict() for _, r in added_pd[added_pd["HerdIdentifier"] == farm].iterrows()]
-            patch(f"{G}/{ds}/{farm}/Lactation.csv", ["HerdIdentifier", "CowID", "LactationStart"], lm, True, write, rows_add)
+            dels = {(r["HerdIdentifier"], r["CowID"], r["LactationStart"]) for _, r in lost_pd[lost_pd["HerdIdentifier"] == farm].iterrows()}
+            patch(f"{G}/{ds}/{farm}/Lactation.csv", ["HerdIdentifier", "CowID", "LactationStart"], lm, True, write, rows_add, dels)
 print("Done. Next: restart the cluster, then run 3.40, 3.6 and 3.64, then the check cell.")
