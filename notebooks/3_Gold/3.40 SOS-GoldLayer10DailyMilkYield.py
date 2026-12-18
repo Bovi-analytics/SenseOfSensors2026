@@ -45,6 +45,17 @@ milk = (milk.withColumn("_aid", F.col("AnimalIdentifier").cast("string")).join(_
             .withColumn("LifeNumberDigits", F.coalesce(F.col("LifeNumberDigits"), F.col("_fill").cast(_t)))
             .drop("_aid", "_fill"))
 
+# Milk records that still have no life number but have a cow number and a date are kept under the cow number, as
+# CowDay does for cow-days without a life number (its CowID is then the cow number). Before December 2026 these
+# records (115, Farm G) were left out.
+_cn = F.col("LifeNumberDigits").isNull() & F.col("EventDay").isNotNull() & F.col("AnimalIdentifier").isNotNull()
+_n_cn = milk.where(_cn).count()
+_lns = milk.where(F.col("LifeNumberDigits").isNotNull()).select(F.col("LifeNumberDigits").cast("string").alias("_v")).distinct()
+_clash = milk.where(_cn).select(F.col("AnimalIdentifier").cast("string").alias("_v")).distinct().join(_lns, "_v").count()
+assert _clash == 0, "a cow number equals a life number: stop"
+milk = milk.withColumn("LifeNumberDigits", F.when(_cn, F.col("AnimalIdentifier").cast(_t)).otherwise(F.col("LifeNumberDigits")))
+print(f"Milk records kept under the cow number (no life number found): {_n_cn:,}")
+
 # COMMAND ----------
 
 n_all = milk.count()
@@ -84,6 +95,13 @@ sensor_days = (gm.where(F.col("BestLifeNumberDigits").isNotNull())
                  .groupBy("HerdIdentifier", F.col("BestLifeNumberDigits").alias("LifeNumberDigits"), "EventDay")
                  .agg(F.first("LactationStart", ignorenulls=True).alias("_gmLactationStart"))
                  .withColumn("_in_gm", F.lit(True)))
+# Days without a life number are in CowDay under the cow number
+sensor_days = sensor_days.unionByName(
+    gm.where(F.col("BestLifeNumberDigits").isNull())
+      .groupBy("HerdIdentifier", F.col("AnimalIdentifier").cast(_t).alias("LifeNumberDigits"), "EventDay")
+      .agg(F.first("LactationStart", ignorenulls=True).alias("_gmLactationStart"))
+      .withColumn("_in_gm", F.lit(True)))
+sensor_days = sensor_days.withColumn("LifeNumberDigits", F.col("LifeNumberDigits").cast(_t))
 daily = (daily.join(sensor_days, ["HerdIdentifier", "LifeNumberDigits", "EventDay"], "left")
               .withColumn("HasSensorData", F.coalesce("_in_gm", F.lit(False)))
               .withColumn("CalvingDateMatchesGold", F.when(F.col("_gmLactationStart").isNotNull(),

@@ -1,0 +1,509 @@
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # 3.66 Corrections to GoldMaster and the release files
+# MAGIC Corrections found in the checks of December 2026. Each one is decided from the data, prints its counts, and stops
+# MAGIC the notebook if a result is not as expected.
+# MAGIC
+# MAGIC 1. **BeforeSensorAge**: a day given to an animal by a rule (not named by her own sensor) when she is younger than
+# MAGIC    240 days carries no identity. Animals wear sensors from about 8 months of age (177 animals named by their own
+# MAGIC    sensor from 240 days); below that the data is that of the animal that had the cow number before.
+# MAGIC 2. **EarlyDryoff**: a dry-off fewer than 100 days after calving does not end a lactation (clinical-cohort
+# MAGIC    lactations; 3.38 does this for herd-calendar lactations).
+# MAGIC 3. **ConflictingCalving**: a herd-calendar calving 4 to 250 days before a clinical-cohort calving of the same cow
+# MAGIC    starts a lactation (up to the cohort calving) only if the sensor data shows a calving on that day: rumination on
+# MAGIC    the day and the next at most 85% of the days 3 to 7 before.
+# MAGIC 4. **CowNumberLactation**: a herd-calendar calving whose cow is not known (no life number, no cow found by the cow
+# MAGIC    number) starts a lactation for the days without a life number on that cow number.
+# MAGIC 5. **TwoDeviceValues**: on days with two different device values for lying, standing or walking, the value is the
+# MAGIC    one that makes lying + standing + walking a full day (1,380 to 1,500 min); if that does not decide, the one
+# MAGIC    closest to the cow's own values of the 3 days before and after; if there are none, the larger.
+# MAGIC
+# MAGIC **Part 1** writes the corrections into GoldMaster (in a full run of the pipeline: after 3.38, before 3.40).
+# MAGIC **Part 2** writes them into the release files that 3.5 has already written, so that 3.5 need not run again; in a
+# MAGIC full run 3.5 writes them itself and Part 2 finds nothing to change. Then run 3.40, 3.6 and 3.64.
+
+# COMMAND ----------
+
+import os, shutil, itertools, datetime
+import pandas as pd
+from pyspark.sql import functions as F, Window as W
+
+CATALOG = "senseofsensors_catalog"
+G = f"/Volumes/{CATALOG}/gold/gold_volume"
+SILVER = f"/Volumes/{CATALOG}/silver/silver_volume"
+GM_PATH = f"{G}/GoldMaster"
+AGE_LIMIT = 240          # days of age below which a rule-assigned day is not the animal's
+K = ["HerdIdentifier", "AnimalIdentifier", "EventDay"]
+LACT_CTX = ["Parity", "LactationStart", "LactationEnd", "LactationLengthDays", "LactationEndSource", "CalvingSeason", "LactationSource"]
+DAY_CTX = ["DaysInMilk", "LactationPhase", "PreCalvingWeek"]
+LSW = ["LyingSummary", "StandingSummary", "WalkingSummary"]
+
+if "read_delta" not in globals():       # on Databricks; a test sets these itself
+    from delta.tables import DeltaTable
+    def read_delta(p, version=None):
+        r = spark.read.format("delta")
+        return (r.option("versionAsOf", version) if version is not None else r).load(p)
+    def gm_version():
+        return DeltaTable.forPath(spark, GM_PATH).history(1).select("version").first()[0]
+    def gm_merge(updates):
+        (DeltaTable.forPath(spark, GM_PATH).alias("t")
+           .merge(updates.alias("u"), " AND ".join(f"t.{k} = u.{k}" for k in K))
+           .whenMatchedUpdateAll().execute())
+    def calendar():
+        return spark.table(f"{CATALOG}.silver.calendardata")
+    def release_csv(ds, name):
+        return spark.read.option("header", True).csv(f"{G}/{ds}/*/{name}.csv")
+    def save_delta(df, p):
+        df.write.format("delta").mode("overwrite").option("overwriteSchema", "true").save(p)
+
+V_BEFORE = gm_version()
+gm0 = read_delta(GM_PATH, V_BEFORE)
+TYPES = dict(gm0.dtypes)
+COLS = gm0.columns
+lw = read_delta(f"{G}/LactationWindows")
+cal = calendar()
+re_ = release_csv("SOS24h", "ReproEvent")
+print(f"GoldMaster version {V_BEFORE}: {gm0.count():,} rows")
+
+def dg(c):
+    d = F.regexp_replace(c, r"\D", "")
+    return F.when(d != "", d)
+LNX = F.coalesce(dg(F.col("AttributeMap").getItem("Life number")), dg(F.col("AttributeMap").getItem("Lifenumber2")))
+HERD = F.trim(F.col("HerdIdentifier").cast("string")).alias("HerdIdentifier")
+
+def set_lactation(df, cond, start, end, end_src, parity, source, label):
+    """Lactation columns for the rows where cond holds, with the formulas of 3.38."""
+    dim = F.datediff("EventDay", start)
+    vals = {"LactationStart": start, "LactationEnd": end, "LactationLengthDays": F.datediff(end, start),
+            "LactationEndSource": end_src, "Parity": parity, "DaysInMilk": dim,
+            "LactationPhase": (F.when(dim < 0, "PreCalving").when(dim <= 21, "EarlyTransition").when(dim <= 60, "EarlyLactation")
+                                .when(dim <= 150, "MidLactation").when(dim <= 305, "LateLactation").otherwise("Extended")),
+            "PreCalvingWeek": (F.when(dim.between(-7, -1), "Week1Before").when(dim.between(-14, -8), "Week2Before")
+                                .when(dim.between(-21, -15), "Week3Before").when(dim.between(-28, -22), "Week4Before")),
+            "CalvingSeason": (F.when(F.month(start).isin(12, 1, 2), "Winter").when(F.month(start).isin(3, 4, 5), "Spring")
+                                .when(F.month(start).isin(6, 7, 8), "Summer").otherwise("Autumn")),
+            "LactationSource": source}
+    for c, e in vals.items():
+        if c in TYPES:
+            df = df.withColumn(c, F.when(cond, e.cast(TYPES[c])).otherwise(F.col(c)))
+    return df.withColumn("_fix", F.when(cond, F.concat_ws(",", "_fix", F.lit(label))).otherwise(F.col("_fix")))
+
+def checkpoint(df, name):
+    """Saved and read back, so the later steps do not recompute every join above."""
+    save_delta(df, f"{G}/_work/Corrections{name}")
+    return read_delta(f"{G}/_work/Corrections{name}")
+
+cur = (gm0.withColumn("_ln", F.col("BestLifeNumberDigits").cast("string"))
+          .withColumn("_aid", F.col("AnimalIdentifier").cast("string"))
+          .withColumn("_fix", F.lit(None).cast("string")))
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Part 1 — 1. BeforeSensorAge
+
+# COMMAND ----------
+
+births = (cal.where(F.col("ObservationType") == "BirthEvent")
+             .select(HERD, LNX.alias("_ln"), F.to_date("EventDate").alias("_b"))
+             .where("_ln IS NOT NULL AND _b IS NOT NULL").groupBy("HerdIdentifier", "_ln").agg(F.min("_b").alias("_birth")))
+calv_ln = (cal.where(F.col("ObservationType") == "CalvingEvent").select(HERD, LNX.alias("_ln"), F.to_date("EventDate").alias("_c"))
+              .unionByName(lw.select(F.trim(F.col("HerdIdentifier").cast("string")).alias("HerdIdentifier"),
+                                     F.col("LifeNumberDigits").cast("string").alias("_ln"), F.to_date("LactationStart").alias("_c")))
+              .where("_ln IS NOT NULL AND _c IS NOT NULL"))
+# a birth is used only when the animal has no calving before it or within 540 days after it (as 3.38)
+births = births.join(births.join(calv_ln, ["HerdIdentifier", "_ln"]).where(F.col("_c") < F.date_add("_birth", 540))
+                           .select("HerdIdentifier", "_ln").distinct(), ["HerdIdentifier", "_ln"], "left_anti")
+young = (F.col("_ln").isNotNull() & F.col("_birth").isNotNull() & ~F.coalesce(F.col("JoinMethod"), F.lit("")).startswith("SensorLifeNumber")
+         & F.datediff("EventDay", "_birth").between(0, AGE_LIMIT - 1))
+cur = cur.join(births, ["HerdIdentifier", "_ln"], "left").withColumn("_c1", F.coalesce(young, F.lit(False)))
+r1 = cur.where("_c1").agg(F.count("*").alias("d"), F.countDistinct("HerdIdentifier", "_ln").alias("a"),
+                          F.sum(F.col("LactationStart").isNotNull().cast("int")).alias("l")).first()
+print(f"1. Rule-assigned days of animals younger than {AGE_LIMIT} days: {r1['d']:,} on {r1['a']:,} animals")
+assert (r1["l"] or 0) == 0, "such a day carries a lactation: stop"
+cur = (cur.withColumn("BestLifeNumberDigits", F.when(F.col("_c1"), F.lit(None).cast(TYPES["BestLifeNumberDigits"])).otherwise(F.col("BestLifeNumberDigits")))
+          .withColumn("HasRefData", F.when(F.col("_c1"), F.lit(False)).otherwise(F.col("HasRefData")))
+          .withColumn("JoinMethod", F.when(F.col("_c1"), F.lit("BeforeSensorAge")).otherwise(F.col("JoinMethod")))
+          .withColumn("_ln", F.when(F.col("_c1"), F.lit(None).cast("string")).otherwise(F.col("_ln")))
+          .withColumn("_fix", F.when(F.col("_c1"), F.lit("BeforeSensorAge")).otherwise(F.col("_fix")))
+          .drop("_birth", "_c1"))
+cur = checkpoint(cur, "Step1")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 2. EarlyDryoff (clinical-cohort lactations)
+
+# COMMAND ----------
+
+LACT_FILE_COLS = release_csv("SOS24h", "Lactation").columns
+LCOLS = [c for c in LACT_FILE_COLS if c in COLS and c not in K]          # lactation-level columns of GoldMaster
+starts = cur.where("_ln IS NOT NULL AND LactationStart IS NOT NULL").select("HerdIdentifier", "_ln", F.col("LactationStart").alias("_ns")).distinct()
+dry_ln = (re_.where("EventType = 'DryOff' AND CowID IS NOT NULL")
+             .select("HerdIdentifier", F.col("CowID").alias("_ln"), F.to_date("EventDay").alias("_dry")).distinct())
+short = (cur.where("_ln IS NOT NULL AND LactationEndSource = 'DryoffEvent' AND LactationLengthDays < 100")
+            .select("HerdIdentifier", "_ln", F.col("LactationStart").alias("_S"), F.col("LactationEnd").alias("_oldE")).distinct())
+short = (short.join(starts, ["HerdIdentifier", "_ln"], "left")
+              .groupBy("HerdIdentifier", "_ln", "_S", "_oldE").agg(F.min(F.when(F.col("_ns") > F.col("_S"), F.col("_ns"))).alias("_next"))
+              .withColumn("_est", F.least(F.coalesce("_next", F.date_add("_S", 365)), F.date_add("_S", 365)))
+              .join(dry_ln, ["HerdIdentifier", "_ln"], "left")
+              .groupBy("HerdIdentifier", "_ln", "_S", "_oldE", "_next", "_est")
+              .agg(F.min(F.when((F.col("_dry") >= F.date_add("_S", 100)) & (F.col("_dry") <= F.col("_est")), F.col("_dry"))).alias("_d1"))
+              .withColumn("_E", F.coalesce("_d1", "_est"))
+              .withColumn("_Src", F.when(F.col("_d1").isNotNull(), F.lit("DryoffEvent")).otherwise(F.lit("Estimated"))).cache())
+n2 = short.count()
+print(f"2. Lactations ending at a dry-off fewer than 100 days after calving: {n2}")
+assert n2 <= 10, "more short lactations than expected (1 in December 2026): stop"
+ref = (cur.join(short.select("HerdIdentifier", "_ln", F.col("_S").alias("LactationStart")), ["HerdIdentifier", "_ln", "LactationStart"])
+          .withColumn("_r", F.row_number().over(W.partitionBy("HerdIdentifier", "_ln", "LactationStart").orderBy("EventDay")))
+          .where("_r = 1").select("HerdIdentifier", "_ln", F.col("LactationStart").alias("_S"), *[F.col(c).alias("_ref_" + c) for c in LCOLS]))
+fill2 = (cur.where("_ln IS NOT NULL AND LactationStart IS NULL").select(*K, "_ln")
+            .join(short, ["HerdIdentifier", "_ln"])
+            .where((F.col("EventDay") > F.col("_oldE")) & (F.col("EventDay") <= F.col("_E"))
+                   & (F.col("_next").isNull() | (F.col("EventDay") < F.date_sub("_next", 21))))
+            .join(ref, ["HerdIdentifier", "_ln", "_S"])
+            .select(*K, F.col("_S").alias("_f2S"), F.col("_E").alias("_f2E"), F.col("_Src").alias("_f2Src"), *[F.col("_ref_" + c) for c in LCOLS]))
+print(f"   cow-days added to these lactations: {fill2.count():,}")
+cur = cur.join(fill2, K, "left")
+f2 = F.col("_f2S").isNotNull()
+for c in LCOLS:
+    cur = cur.withColumn(c, F.when(f2, F.col("_ref_" + c)).otherwise(F.col(c)))
+cur = set_lactation(cur, f2, F.col("_f2S"), F.col("_f2E"), F.col("_f2Src"), F.col("Parity"), F.col("LactationSource"), "EarlyDryoff")
+# the days already in these lactations get the new end
+ext = short.select("HerdIdentifier", "_ln", F.col("_S").alias("LactationStart"), F.col("_E").alias("_x2E"), F.col("_Src").alias("_x2Src"))
+cur = cur.join(ext, ["HerdIdentifier", "_ln", "LactationStart"], "left")
+x2 = F.col("_x2E").isNotNull() & ~f2
+cur = (cur.withColumn("LactationEnd", F.when(x2, F.col("_x2E").cast(TYPES["LactationEnd"])).otherwise(F.col("LactationEnd")))
+          .withColumn("LactationLengthDays", F.when(x2, F.datediff("_x2E", "LactationStart").cast(TYPES["LactationLengthDays"])).otherwise(F.col("LactationLengthDays")))
+          .withColumn("LactationEndSource", F.when(x2, F.col("_x2Src")).otherwise(F.col("LactationEndSource")))
+          .withColumn("_fix", F.when(x2, F.concat_ws(",", "_fix", F.lit("EarlyDryoff"))).otherwise(F.col("_fix")))
+          .drop("_f2S", "_f2E", "_f2Src", "_x2E", "_x2Src", *["_ref_" + c for c in LCOLS]))
+cur = checkpoint(cur, "Step2")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 3. ConflictingCalving
+
+# COMMAND ----------
+
+coh = (lw.where("LifeNumberDigits IS NOT NULL AND LactationStart IS NOT NULL")
+         .select(F.trim(F.col("HerdIdentifier").cast("string")).alias("HerdIdentifier"), F.col("LifeNumberDigits").cast("string").alias("_ln"),
+                 F.to_date("LactationStart").alias("_S"), F.col("Parity").cast("int").alias("_cohParity")))
+rc = (re_.where("EventType = 'Calving' AND CowID IS NOT NULL AND coalesce(SameDayDuplicate, 'false') != 'true'")
+         .select("HerdIdentifier", F.col("CowID").alias("_ln"), F.to_date("EventDay").alias("_C"),
+                 F.col("FarmLactationNumber").cast("int").alias("_cyc")).distinct())
+conf = (rc.join(coh, ["HerdIdentifier", "_ln"]).where(F.datediff("_S", "_C").between(4, 250))
+          .join(starts.withColumnRenamed("_ns", "_x"), ["HerdIdentifier", "_ln"], "left")
+          .groupBy("HerdIdentifier", "_ln", "_C", "_S", "_cyc", "_cohParity")
+          .agg(F.sum((F.abs(F.datediff("_x", "_C")) <= 3).cast("int")).alias("_has")).where("coalesce(_has, 0) = 0").drop("_has"))
+# calving signature in the cow's own rumination: day 0 and 1 against days 3 to 7 before
+rum = cur.where("_ln IS NOT NULL AND DailyRuminatingMin15 IS NOT NULL").select("HerdIdentifier", "_ln", "EventDay", F.col("DailyRuminatingMin15").cast("double").alias("_rum"))
+def signature(df, date_col, name):
+    j = df.join(rum, ["HerdIdentifier", "_ln"]).withColumn("_o", F.datediff("EventDay", date_col))
+    s = (j.groupBy("HerdIdentifier", "_ln", "_C", "_S")
+          .agg(F.avg(F.when(F.col("_o").between(0, 1), F.col("_rum"))).alias("_a"),
+               F.avg(F.when(F.col("_o").between(-7, -3), F.col("_rum"))).alias("_b"),
+               F.sum(F.col("_o").between(-7, -3).cast("int")).alias("_nb")))
+    return s.select("HerdIdentifier", "_ln", "_C", "_S", F.when((F.col("_nb") >= 2) & (F.col("_b") > 0), F.round(F.col("_a") / F.col("_b"), 2)).alias(name))
+conf = (conf.join(signature(conf, "_C", "RatioAtCalendarDate"), ["HerdIdentifier", "_ln", "_C", "_S"], "left")
+            .join(signature(conf, "_S", "RatioAtCohortDate"), ["HerdIdentifier", "_ln", "_C", "_S"], "left")
+            .withColumn("_use", F.coalesce(F.col("RatioAtCalendarDate") <= 0.85, F.lit(False)))
+            .join(dry_ln, ["HerdIdentifier", "_ln"], "left")
+            .groupBy("HerdIdentifier", "_ln", "_C", "_S", "_cyc", "_cohParity", "RatioAtCalendarDate", "RatioAtCohortDate", "_use")
+            .agg(F.min(F.when((F.col("_dry") >= F.date_add("_C", 100)) & (F.col("_dry") <= F.date_sub("_S", 22)), F.col("_dry"))).alias("_d1"))
+            .withColumn("_E", F.coalesce("_d1", F.date_sub("_S", 22)))
+            .withColumn("_Src", F.when(F.col("_d1").isNotNull(), F.lit("DryoffEvent")).otherwise(F.lit("Estimated")))
+            .withColumn("_P", F.coalesce("_cyc", F.col("_cohParity") - 1)).cache())
+print("3. Herd-calendar calvings 4 to 250 days before a clinical-cohort calving of the same cow:")
+display(conf.select("HerdIdentifier", F.col("_C").alias("CalendarCalving"), F.col("_S").alias("CohortCalving"),
+                    "RatioAtCalendarDate", "RatioAtCohortDate", F.col("_use").alias("CalvingSignatureAtCalendarDate"))
+            .orderBy("HerdIdentifier", "CalendarCalving"))
+assert conf.count() <= 20, "more conflicting calvings than expected (4 in December 2026): stop"
+use3 = conf.where("_use")
+fill3 = (cur.where("_ln IS NOT NULL AND LactationStart IS NULL").select(*K, "_ln").join(use3, ["HerdIdentifier", "_ln"])
+            .where(F.col("EventDay").between(F.date_sub("_C", 21), F.col("_E")))
+            .withColumn("_r", F.row_number().over(W.partitionBy(*K).orderBy(F.abs(F.datediff("EventDay", "_C")))))
+            .where("_r = 1").select(*K, F.col("_C").alias("_f3S"), F.col("_E").alias("_f3E"), F.col("_Src").alias("_f3Src"), F.col("_P").alias("_f3P")))
+print(f"   cow-days given a lactation from a calendar calving with a calving signature: {fill3.count():,}")
+cur = cur.join(fill3, K, "left")
+cur = (set_lactation(cur, F.col("_f3S").isNotNull(), F.col("_f3S"), F.col("_f3E"), F.col("_f3Src"), F.col("_f3P"),
+                     F.lit("HerdCalendarBeforeCohortCalving"), "ConflictingCalving")
+          .drop("_f3S", "_f3E", "_f3Src", "_f3P"))
+cur = checkpoint(cur, "Step3")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 4. CowNumberLactation
+
+# COMMAND ----------
+
+ev = (cal.where(F.col("ObservationType").isin("CalvingEvent", "DryoffEvent"))
+         .select(HERD, F.col("AnimalIdentifier").cast("string").alias("_aid"), F.to_date("EventDate").alias("D"),
+                 "ObservationType", LNX.alias("_eln"), dg(F.col("AttributeMap").getItem("Cycle number")).cast("int").alias("_cyc"))
+         .where("D IS NOT NULL AND _aid IS NOT NULL"))
+noln = ev.where("_eln IS NULL")
+lwc = (lw.where("LifeNumberDigits IS NOT NULL AND LactationStart IS NOT NULL")
+         .select(F.trim(F.col("HerdIdentifier").cast("string")).alias("HerdIdentifier"), F.col("AnimalIdentifier").cast("string").alias("_aid"),
+                 F.to_date("LactationStart").alias("_s"), F.to_date("LactationEnd").alias("_e")))
+found_lw = noln.join(lwc, ["HerdIdentifier", "_aid"]).where("D >= _s AND D <= _e").select("HerdIdentifier", "_aid", "D").distinct()
+found_gm = gm0.where(F.col("BestLifeNumberDigits").isNotNull()).select("HerdIdentifier", F.col("AnimalIdentifier").cast("string").alias("_aid"), F.col("EventDay").alias("D")).distinct()
+# the same calving entered with a life number on that cow number within 3 days: the cow is known
+known = (noln.where("ObservationType = 'CalvingEvent'").select("HerdIdentifier", "_aid", "D")
+             .join(ev.where("ObservationType = 'CalvingEvent' AND _eln IS NOT NULL").select("HerdIdentifier", "_aid", F.col("D").alias("_d2")), ["HerdIdentifier", "_aid"])
+             .where(F.abs(F.datediff("D", "_d2")) <= 3).select("HerdIdentifier", "_aid", "D").distinct())
+unk = (noln.join(found_lw, ["HerdIdentifier", "_aid", "D"], "left_anti").join(found_gm, ["HerdIdentifier", "_aid", "D"], "left_anti")
+           .join(known, ["HerdIdentifier", "_aid", "D"], "left_anti"))
+u = unk.groupBy("HerdIdentifier", "_aid", "D", "ObservationType").agg(F.max("_cyc").alias("_cyc")).toPandas()
+anyc = ev.where("ObservationType = 'CalvingEvent'").select("HerdIdentifier", "_aid", "D").distinct().toPandas()
+for t in (u, anyc):
+    t["D"] = pd.to_datetime(t["D"]).dt.date
+rows, n_left = [], 0
+for (h, a), g in u.sort_values("D").groupby(["HerdIdentifier", "_aid"], sort=False):
+    cv = g[g.ObservationType == "CalvingEvent"]
+    drys = sorted(g.loc[g["ObservationType"] == "DryoffEvent", "D"])
+    kept = []                                   # one calving per 250 days, the later one after a dry-off (as 3.38)
+    for _, r in cv.iterrows():
+        if not kept or (r["D"] - kept[-1][0]).days > 250:
+            kept.append((r["D"], r["_cyc"]))
+        else:
+            n_left += 1
+            if any(kept[-1][0] < x < r["D"] and (r["D"] - x).days <= 120 for x in drys):
+                kept[-1] = (r["D"], r["_cyc"])
+    others = sorted(anyc.loc[(anyc["HerdIdentifier"] == h) & (anyc["_aid"] == a), "D"])
+    for d, cyc in kept:
+        nxt = [x for x in others if (x - d).days > 3]                      # next calving on this cow number
+        est = min(nxt[0], d + datetime.timedelta(days=365)) if nxt else d + datetime.timedelta(days=365)
+        dry = [x for x in drys if (x - d).days >= 100 and x <= est]
+        rows.append((h, a, d, dry[0] if dry else est, "DryoffEvent" if dry else "Estimated", None if cyc is None or pd.isna(cyc) else int(cyc)))
+win = spark.createDataFrame([tuple(r) for r in rows] or [], "HerdIdentifier string, _aid string, _S date, _E date, _Src string, _P int")
+print(f"4. Herd-calendar calvings without a known cow: {len(rows):,} used ({n_left} within 250 days of another left out)")
+fill4 = (cur.where("_ln IS NULL AND LactationStart IS NULL").select(*K, "_aid").join(win, ["HerdIdentifier", "_aid"])
+            .where(F.col("EventDay").between(F.date_sub("_S", 21), F.col("_E")))
+            .withColumn("_r", F.row_number().over(W.partitionBy(*K).orderBy(F.abs(F.datediff("EventDay", "_S")))))
+            .where("_r = 1").select(*K, F.col("_S").alias("_f4S"), F.col("_E").alias("_f4E"), F.col("_Src").alias("_f4Src"), F.col("_P").alias("_f4P")))
+print(f"   cow-days without a life number given a lactation: {fill4.count():,}")
+cur = cur.join(fill4, K, "left")
+cur = (set_lactation(cur, F.col("_f4S").isNotNull(), F.col("_f4S"), F.col("_f4E"), F.col("_f4Src"), F.col("_f4P"),
+                     F.lit("HerdCalendarCowNumber"), "CowNumberLactation")
+          .drop("_f4S", "_f4E", "_f4Src", "_f4P"))
+cur = checkpoint(cur, "Step4")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 5. TwoDeviceValues
+
+# COMMAND ----------
+
+sd = read_delta(f"{SILVER}/SensorData")
+dv = (sd.where(F.col("ObservationType").isin(LSW) & F.col("ObservationValue").isNotNull())
+        .select("HerdIdentifier", F.col("AnimalIdentifier").cast("string").alias("_aid"), F.to_date("EventDate").alias("EventDay"),
+                "ObservationType", F.col("ObservationValue").cast("double").alias("_v")))
+per = dv.groupBy("HerdIdentifier", "_aid", "EventDay").pivot("ObservationType", LSW).agg(F.sort_array(F.collect_set("_v")))
+amb = per.where(" OR ".join(f"coalesce(size({t}), 0) > 1" for t in LSW))
+# the cow's own values (as in GoldMaster, minutes) on the 3 days before and after
+nb = (amb.select("HerdIdentifier", "_aid", F.col("EventDay").alias("_day"))
+         .join(cur.select("HerdIdentifier", "_aid", "EventDay", *LSW), ["HerdIdentifier", "_aid"])
+         .where(F.abs(F.datediff("EventDay", "_day")).between(1, 3))
+         .groupBy("HerdIdentifier", "_aid", "_day")
+         .agg(*[F.expr(f"percentile({t}, 0.5)").alias("_nb_" + t) for t in LSW]))
+a = (amb.join(nb.withColumnRenamed("_day", "EventDay"), ["HerdIdentifier", "_aid", "EventDay"], "left")
+        .join(cur.select("HerdIdentifier", "_aid", "EventDay", *[F.col(t).alias("_gm_" + t) for t in LSW]), ["HerdIdentifier", "_aid", "EventDay"], "left")
+        .toPandas())
+choice, how = [], {"FullDay": 0, "OwnNeighbourDays": 0, "Larger": 0}
+for _, r in a.iterrows():
+    vals = {t: (list(r[t]) if r[t] is not None else []) for t in LSW}
+    mx = max([v for t in LSW for v in vals[t]] or [0])
+    tot = sum(max(vals[t]) for t in LSW) if all(vals[t] for t in LSW) else None
+    if (tot is not None and abs(tot - 86400) <= 1800) or mx > 1500:            # recorded in seconds (as 3.33)
+        vals = {t: [v / 60 for v in vals[t]] for t in LSW}
+    amb_t = [t for t in LSW if len(vals[t]) > 1]
+    pick = {}
+    if all(vals[t] for t in LSW):
+        fits = {c for c in itertools.product(*[vals[t] for t in LSW]) if 1380 <= sum(c) <= 1500}
+        if len(fits) == 1:
+            c = fits.pop()
+            pick = {t: c[i] for i, t in enumerate(LSW) if t in amb_t}
+            how["FullDay"] += 1
+    if not pick:
+        for t in amb_t:
+            m = r["_nb_" + t]
+            if m is not None and not pd.isna(m):
+                pick[t] = min(vals[t], key=lambda v: abs(v - m)); how["OwnNeighbourDays"] += 1
+            else:
+                pick[t] = max(vals[t]); how["Larger"] += 1
+    for t in amb_t:
+        assert r["_gm_" + t] is None or pd.isna(r["_gm_" + t]), "GoldMaster has a value on a day with two device values: stop"
+    choice.append((r["HerdIdentifier"], r["_aid"], r["EventDay"], *[pick.get(t) for t in LSW]))
+print(f"5. Cow-days with two device values: {len(choice):,}; decided by a full day: {how['FullDay']:,} days; "
+      f"by the cow's own days before and after: {how['OwnNeighbourDays']:,} values; the larger: {how['Larger']:,} values")
+pick_df = spark.createDataFrame([(h, a_, pd.Timestamp(d).date(), *[None if v is None else float(v) for v in vs]) for h, a_, d, *vs in choice] or [],
+                                "HerdIdentifier string, _aid string, EventDay date, " + ", ".join(f"_p_{t} double" for t in LSW))
+cur = cur.join(pick_df, ["HerdIdentifier", "_aid", "EventDay"], "left")
+f5 = F.lit(False)
+for t in LSW:
+    f5 = f5 | F.col("_p_" + t).isNotNull()
+    cur = cur.withColumn(t, F.when(F.col(t).isNull() & F.col("_p_" + t).isNotNull(), F.col("_p_" + t).cast(TYPES[t])).otherwise(F.col(t)))
+cur = (cur.withColumn("_fix", F.when(f5, F.concat_ws(",", "_fix", F.lit("TwoDeviceValues"))).otherwise(F.col("_fix")))
+          .drop(*["_p_" + t for t in LSW]))
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Write the corrections into GoldMaster
+
+# COMMAND ----------
+
+upd = cur.where(F.coalesce(F.col("_fix"), F.lit("")) != "")
+save_delta(upd.select(*COLS, "_fix"), f"{G}/_work/CorrectionsUpdates")
+upd = read_delta(f"{G}/_work/CorrectionsUpdates")
+print("Corrected GoldMaster rows, per correction:")
+upd.select(F.explode(F.split("_fix", ",")).alias("Correction")).groupBy("Correction").count().orderBy("Correction").show(truncate=False)
+assert upd.groupBy(*K).count().where("count > 1").count() == 0, "a GoldMaster row corrected twice: stop"
+gm_merge(upd.select(*COLS))
+gm1 = read_delta(GM_PATH)
+assert gm1.count() == gm0.count(), "GoldMaster row count changed: stop"
+print(f"GoldMaster written (version {gm_version()}); rows {gm1.count():,} (unchanged). To undo: RESTORE to version {V_BEFORE}.")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Part 2 — the release files
+
+# COMMAND ----------
+
+def cowid(df):
+    return F.coalesce(F.col("BestLifeNumberDigits"), F.col("AnimalIdentifier")).cast("string")
+keys = upd.select(*K)
+old = gm0.join(keys, K).select(*K, cowid(gm0).alias("_old"))
+new = gm1.join(keys, K).select(*K, cowid(gm1).alias("_new"))
+moves = old.join(new, K)
+idc = moves.where("_old != _new")
+# a cow-day whose identity changes must be a release row of its own, before and after (no merged sensor ids)
+g0 = gm0.withColumn("_id", cowid(gm0)).groupBy("HerdIdentifier", "_id", "EventDay").count()
+g1 = gm1.withColumn("_id", cowid(gm1)).groupBy("HerdIdentifier", "_id", "EventDay").count()
+bad = (idc.join(g0.withColumnRenamed("_id", "_old"), ["HerdIdentifier", "_old", "EventDay"]).where("count > 1").count()
+       + idc.join(g1.withColumnRenamed("_id", "_new"), ["HerdIdentifier", "_new", "EventDay"]).where("count > 1").count())
+assert bad == 0, f"{bad} identity changes on cow-days with two sensor ids: stop"
+
+# release values of the corrected cow-days, merged over sensor ids exactly as 3.5 does
+OUT = ["JoinMethod", "HasRefData"] + LACT_CTX + DAY_CTX + ["DayRelCalving"] + LSW
+aff = new.select("HerdIdentifier", F.col("_new").alias("CowID"), "EventDay").distinct()
+g = (gm1.withColumn("CowID", cowid(gm1)).join(aff, ["HerdIdentifier", "CowID", "EventDay"])
+        .withColumn("DayRelCalving", F.datediff("EventDay", "LactationStart")))
+comp = F.coalesce(F.col("Lying15minWindows"), F.lit(0)) + F.coalesce(F.col("Eating15minWindows"), F.lit(0))
+w = W.partitionBy("HerdIdentifier", "CowID", "EventDay").orderBy(comp.desc(), F.col("AnimalIdentifier"))
+whole = w.rowsBetween(W.unboundedPreceding, W.unboundedFollowing)
+rel = (g.select("HerdIdentifier", "CowID", "EventDay", F.row_number().over(w).alias("_rank"),
+                *[F.first(c, ignorenulls=True).over(whole).cast("string").alias(c) for c in OUT])
+        .where("_rank = 1").drop("_rank"))
+mp = (moves.select("HerdIdentifier", F.col("_old"), F.col("_new").alias("CowID"), "EventDay").distinct()
+           .join(rel, ["HerdIdentifier", "CowID", "EventDay"])
+           .withColumn("EventDay", F.col("EventDay").cast("string")).toPandas().fillna(""))
+print(f"Release cow-days to change: {len(mp):,} (identity changes: {int((mp['_old'] != mp['CowID']).sum()):,})")
+
+# lactations: changed ends, and new lactations (from GoldMaster, one value per column: first non-null by day)
+la_file = release_csv("SOS24h", "Lactation").select("HerdIdentifier", "CowID", "LactationStart", "LactationSource")
+gl = gm1.withColumn("CowID", cowid(gm1)).where("LactationStart IS NOT NULL")
+wl = W.partitionBy("HerdIdentifier", "CowID", "LactationStart").orderBy("EventDay").rowsBetween(W.unboundedPreceding, W.unboundedFollowing)
+lact_new = (gl.select("HerdIdentifier", "CowID", "LactationStart", "EventDay",
+                      *[F.first(c, ignorenulls=True).over(wl).alias("_" + c) for c in LACT_FILE_COLS if c in COLS and c not in ("HerdIdentifier", "LactationStart")])
+              .withColumn("_r", F.row_number().over(W.partitionBy("HerdIdentifier", "CowID", "LactationStart").orderBy("EventDay")))
+              .where("_r = 1").drop("_r", "EventDay"))
+lact_new = lact_new.select("HerdIdentifier", "CowID", F.col("LactationStart").cast("string").alias("LactationStart"),
+                           *[F.col("_" + c).cast("string").alias(c) for c in LACT_FILE_COLS if c in COLS and c not in ("HerdIdentifier", "CowID", "LactationStart")])
+lost = (la_file.where("LactationSource IN ('ClinicalCohort', 'HerdCalendar')").join(lact_new, ["HerdIdentifier", "CowID", "LactationStart"], "left_anti").count())
+assert lost == 0, f"{lost} lactations of the Lactation file are no longer in GoldMaster: stop"
+added = lact_new.join(la_file.select("HerdIdentifier", "CowID", "LactationStart"), ["HerdIdentifier", "CowID", "LactationStart"], "left_anti")
+srcs = {r[0] for r in added.select("LactationSource").distinct().collect()}
+assert srcs <= {"HerdCalendarCowNumber", "HerdCalendarBeforeCohortCalving"}, f"unexpected new lactations {srcs}: stop"
+changed_lact = (lact_new.join(la_file.select("HerdIdentifier", "CowID", "LactationStart"), ["HerdIdentifier", "CowID", "LactationStart"])
+                        .join(upd.withColumn("CowID", cowid(upd)).select("HerdIdentifier", "CowID", F.col("LactationStart").cast("string").alias("LactationStart")).distinct(),
+                              ["HerdIdentifier", "CowID", "LactationStart"]))
+added_pd = added.toPandas().fillna("")
+changed_pd = changed_lact.select("HerdIdentifier", "CowID", "LactationStart", "LactationEnd", "LactationLengthDays", "LactationEndSource").toPandas().fillna("")
+print(f"Lactations: {len(added_pd):,} new, {len(changed_pd):,} with a changed end")
+
+# COMMAND ----------
+
+KEEP_CHANGES = {"CowID", "JoinMethod", "HasRefData", "LactationEnd", "LactationLengthDays", "LactationEndSource"}
+
+def patch(path, keycols, mapping, must_all, write, append_rows=None):
+    """mapping: key (as in the file) -> {column: new value}. A cell may change only from empty, or if it is in KEEP_CHANGES.
+    Line by line; lines that are not changed are written back exactly."""
+    seen, n, changed = set(), 0, 0
+    targets = {tuple(v.get(c, k[j]) for j, c in enumerate(keycols)): k for k, v in mapping.items()
+               if "CowID" in v and v["CowID"] != k[keycols.index("CowID")]}
+    clash = []
+    out = open(path + ".tmp", "w", newline="") if write else None
+    with open(path, newline="") as fh:
+        header = fh.readline()
+        hdr = header.rstrip("\n").split(",")
+        ki = [hdr.index(c) for c in keycols]
+        if out:
+            out.write(header)
+        for line in fh:
+            n += 1
+            f = line.rstrip("\n").split(",")
+            key = tuple(f[i] for i in ki)
+            if key in targets:
+                clash.append(key)
+            upd_ = mapping.get(key)
+            if upd_:
+                seen.add(key)
+                for c, v in upd_.items():
+                    if c not in hdr:
+                        continue
+                    i = hdr.index(c)
+                    if f[i] != v:
+                        assert f[i] == "" or c in KEEP_CHANGES, f"{path}: {c} would change from {f[i]!r} to {v!r}: stop"
+                        assert "," not in v and '"' not in v, f"{path}: value with a comma or quote: stop"
+                        f[i] = v
+                nl = ",".join(f) + "\n"
+                changed += nl != line
+                line = nl
+            if out:
+                out.write(line)
+        added_n = 0
+        for r in (append_rows or []):
+            vals = [str(r.get(c, "")) for c in hdr]
+            assert all("," not in v and '"' not in v for v in vals), f"{path}: value with a comma or quote: stop"
+            if out:
+                out.write(",".join(vals) + "\n")
+            added_n += 1
+    if out:
+        out.close()
+    assert not clash, f"{path}: {len(clash)} new CowIDs already used on that day: stop"
+    if must_all:
+        assert len(seen) == len(mapping), f"{path}: {len(seen)} of {len(mapping)} rows found: stop"
+    name = path.split("/gold_volume/")[1]
+    if not write:
+        print(f"  checked {name}: rows {n:,}, matched {len(seen):,} of {len(mapping):,}, to add {added_n:,}")
+        return
+    bak = path.replace(G, f"{G}/_work/CorrectionsBackup")
+    os.makedirs(os.path.dirname(bak), exist_ok=True)
+    shutil.copyfile(path, bak)
+    shutil.move(path + ".tmp", path)
+    print(f"  {name}: rows {n:,} -> {n + added_n:,}, rows changed {changed:,}, matched {len(seen):,} of {len(mapping):,}")
+
+farms = sorted(set(mp["HerdIdentifier"]) | set(added_pd["HerdIdentifier"]) | set(changed_pd["HerdIdentifier"]))
+COW2H = ["CowID", "Parity", "LactationStart", "DaysInMilk", "DayRelCalving", "LactationPhase"]
+for write in (False, True):
+    print("Writing:" if write else "Checking (nothing written yet):")
+    for farm in farms:
+        m = mp[mp["HerdIdentifier"] == farm]
+        day = {(r["HerdIdentifier"], r["_old"], r["EventDay"]): {**{c: r[c] for c in OUT}, "CowID": r["CowID"]} for _, r in m.iterrows()}
+        patch(f"{G}/SOS24h/{farm}/CowDay.csv", ["HerdIdentifier", "CowID", "EventDay"], day, True, write)
+        patch(f"{G}/SOS2h/{farm}/Cow2h.csv", ["HerdIdentifier", "CowID", "EventDay"],
+              {k: {c: v[c] for c in COW2H} for k, v in day.items()}, False, write)
+        idm = {k: {"CowID": v["CowID"]} for k, v in day.items() if v["CowID"] != k[1]}
+        for ds in ("SOS24h", "SOS2h"):
+            if idm:
+                patch(f"{G}/{ds}/{farm}/LyingBout.csv", ["HerdIdentifier", "CowID", "EventDay"], idm, False, write)
+            lm = {(r["HerdIdentifier"], r["CowID"], r["LactationStart"]): {c: r[c] for c in ("LactationEnd", "LactationLengthDays", "LactationEndSource")}
+                  for _, r in changed_pd[changed_pd["HerdIdentifier"] == farm].iterrows()}
+            rows_add = [r.to_dict() for _, r in added_pd[added_pd["HerdIdentifier"] == farm].iterrows()]
+            patch(f"{G}/{ds}/{farm}/Lactation.csv", ["HerdIdentifier", "CowID", "LactationStart"], lm, True, write, rows_add)
+print("Done. Next: restart the cluster, then run 3.40, 3.6 and 3.64, then the check cell.")
