@@ -460,6 +460,16 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 - Device daily summary columns (lying-bout lengths, stand-ups, daily summaries) were almost empty in v1.0 and v1.1
   because of an error in how the daily value was picked; they are now filled.
 - bovidaeta: duplicate calving events removed (one calving per cow per day).
+- Herd-calendar calvings and dry-offs recorded without a life number (about 200 calvings, mostly Farms F and H) now
+  start and end lactations: the cow is the one that had the cow number on that day, as in ReproEvent. Before, these
+  calvings were in ReproEvent but their lactations were missing, and the cows' sensor days had no DIM (3.38).
+- Of two herd-calendar calvings of one cow less than 250 days apart, each is compared with the last calving kept, not
+  with a record that was itself left out (which had pushed out real calvings), and the later one is kept when the cow
+  was dried off between them (3.38).
+- Days before an animal's birth recorded in the herd calendar carry no life number (JoinMethod BeforeRecordedBirth);
+  nearly all were empty placeholder days, 13 held another animal's data (3.38).
+- ReproEvent reads the Lactation and CowDay files as text and checks that it reads every row; reading them with
+  guessed column types had linked the events of three corrected cows to their old lactations (3.64).
 
 **v1.0 (1 December 2026)** — first release.
 
