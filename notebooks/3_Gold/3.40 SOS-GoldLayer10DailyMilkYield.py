@@ -18,6 +18,33 @@ ranges = {r["targetcolumn"]: (r["minvalue"], r["maxvalue"]) for r in _rows
           if r["targetcolumn"] in ("MilkFatPct", "MilkProteinPct")}
 print(f"Silver MilkYield rows: {milk.count():,} · content ranges used: {ranges}")
 
+# Milk records without a life number but with a cow number and a date: the cow is the one that had that cow number on
+# that day (the clinical-cohort lactation of that cow number covering the day, then the sensor identity that day). This is
+# the rule for calvings (3.38) and reproduction events (3.64).
+lw = spark.read.format("delta").load(f"{GOLD_VOLUME}/LactationWindows")
+_k = ["HerdIdentifier", "_aid", "EventDay"]
+_days = (milk.where(F.col("LifeNumberDigits").isNull() & F.col("EventDay").isNotNull() & F.col("AnimalIdentifier").isNotNull())
+             .select("HerdIdentifier", F.col("AnimalIdentifier").cast("string").alias("_aid"), "EventDay").distinct())
+_bylw = (_days.join(lw.where("LifeNumberDigits IS NOT NULL AND LactationStart IS NOT NULL")
+                      .select("HerdIdentifier", F.col("AnimalIdentifier").cast("string").alias("_aid"),
+                              F.to_date("LactationStart").alias("_s"), F.to_date("LactationEnd").alias("_e"),
+                              F.col("LifeNumberDigits").cast("string").alias("_lwln")), ["HerdIdentifier", "_aid"])
+              .where("EventDay >= _s AND EventDay <= _e")
+              .withColumn("_r", F.row_number().over(Window.partitionBy(*_k).orderBy(F.desc("_s")))).where("_r = 1")
+              .select(*_k, "_lwln"))
+_bygm = (gm.where(F.col("BestLifeNumberDigits").isNotNull())
+           .select("HerdIdentifier", F.col("AnimalIdentifier").cast("string").alias("_aid"), "EventDay",
+                   F.col("BestLifeNumberDigits").cast("string").alias("_gmln"))
+           .dropDuplicates(_k))
+_found = (_days.join(_bylw, _k, "left").join(_bygm, _k, "left")
+               .withColumn("_fill", F.coalesce("_lwln", "_gmln")).select(*_k, "_fill"))
+print(f"Milk record days without a life number: {_days.count():,}; cow found by cow number and day: "
+      f"{_found.where('_fill IS NOT NULL').count():,}")
+_t = dict(milk.dtypes)["LifeNumberDigits"]
+milk = (milk.withColumn("_aid", F.col("AnimalIdentifier").cast("string")).join(_found, _k, "left")
+            .withColumn("LifeNumberDigits", F.coalesce(F.col("LifeNumberDigits"), F.col("_fill").cast(_t)))
+            .drop("_aid", "_fill"))
+
 # COMMAND ----------
 
 n_all = milk.count()
