@@ -342,12 +342,13 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 3.64          Add ReproEvent files to SOS24h and SOS2h (after 3.6)
 3.66          Corrections to GoldMaster and the release files (after 3.64; DryRun = Yes first)
 3.67          Device summaries longer than the day left empty (after 3.66)
-3.68          Leg values left empty on days the leg sensor was not on the cow (after 3.67); then restart the cluster and
-              run 3.40, 3.6, 3.63 and 3.64 again
+3.68          Leg values left empty on days the leg sensor was not on the cow (after 3.67)
+3.69          Window counts on two-sensor days taken from the sensor that gave the minutes (after 3.68); then restart
+              the cluster and run 3.40, 3.6, 3.63 and 3.64 again
 3.7           Release documentation: licence, known limitations, data dictionary (after every export)
 3.65          Plausibility, completeness and pre-push checks (after 3.7, which completes the data dictionary)
 3.8           SOSReadings, every sensor reading (planned for a later release; several hours; after 3.65)
-3.9           Part A runs 3.36, 3.34, 3.37, 3.39, 3.38, 3.40, 3.5, 3.6, 3.61 to 3.64, 3.66, 3.67 and 3.68; after a
+3.9           Part A runs 3.36, 3.34, 3.37, 3.39, 3.38, 3.40, 3.5, 3.6, 3.61 to 3.64, 3.66, 3.67, 3.68 and 3.69; after a
               cluster restart Part B runs 3.40, 3.6, 3.63, 3.64, 3.7 and 3.65 (after 3.33 and 3.21; the 3.33
               repair cell recalculates only the device's daily values)
 4.1, 4.2      Herd and cow portraits
@@ -500,6 +501,13 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   moves, is kept (3.68: 1,591 cow-days).
 - On 149 cow-days lying (leg sensor) and eating (neck sensor) together exceed the day by 1 to 3 hours: one of the
   two sensors over-read. Both values are released as recorded (select with DailyLyingMin15 + DailyEatingMin15 > 1,500).
+- On days when one cow had two sensor ids, 3.5 took the window counts from the first sensor and the minutes from the
+  second where the first had no reading, so some days had eating or lying minutes but 0 windows. 3.69 gives each
+  2-hour bin the count of the sensor whose minutes it carries, and corrects Eating15minWindows and Lying15minWindows
+  in CowDay by the same difference. DuplicateReadings15min on these days still counts the first sensor only.
+- From January 2019 a fixed group of neck sensors on Farms C, D, F and G sent 0 for eating, rumination and inactive
+  time in every 15-minute window of the day (about 56,000 sensor-days, most on Farm D). These days are released with
+  empty neck values; the leg values of the same days are kept.
 
 **v1.0 (1 December 2026)**: first release.
 
