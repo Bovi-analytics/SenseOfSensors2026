@@ -7,6 +7,8 @@
 # MAGIC 1. **BeforeSensorAge**: a day given to an animal by a rule (not named by her own sensor) when she is younger than
 # MAGIC    240 days carries no identity. Animals wear sensors from about 8 months of age (177 animals named by their own
 # MAGIC    sensor from 240 days); below that the data is that of the animal that had the cow number before.
+# MAGIC    **LactationTooYoung**: a lactation that starts before the animal is 540 days old is not hers (no heifer calves
+# MAGIC    that young); its calving was put on her by a rule. Her days lose that lactation, and rule-assigned days also her name.
 # MAGIC 2. **EarlyDryoff**: a dry-off fewer than 100 days after calving does not end a lactation (clinical-cohort
 # MAGIC    lactations; 3.38 does this for herd-calendar lactations).
 # MAGIC 3. **ConflictingCalving**: a herd-calendar calving 100 to 250 days before a clinical-cohort calving of the same cow
@@ -17,7 +19,8 @@
 # MAGIC    number) starts a lactation for the days without a life number on that cow number.
 # MAGIC 5. **TwoDeviceValues**: on days with two different device values for lying, standing or walking, the value is the
 # MAGIC    one that makes lying + standing + walking a full day (1,380 to 1,500 min); if that does not decide, the one
-# MAGIC    closest to the cow's own values of the 3 days before and after; if there are none, the larger.
+# MAGIC    closest to the cow's own values of the 3 days before and after; if there are none, the larger. A choice may never
+# MAGIC    make the three more than a day (1,500 min) or one of them more than 1,440 min; if every choice would, it stays empty.
 # MAGIC
 # MAGIC **Part 1** writes the corrections into GoldMaster (in a full run of the pipeline: after 3.38, before 3.40).
 # MAGIC **Part 2** writes them into the release files that 3.5 has already written, so that 3.5 need not run again; in a
@@ -144,15 +147,32 @@ print(f"1. Rule-assigned days of animals younger than {AGE_LIMIT} days: {r1['d']
 # the cow number without a life number, December 2026: 63 days, 1 animal). The lactation is cleared with the identity;
 # step 4 then gives these days the lactation of that calving under the cow number, as for any calving without a known cow.
 assert (r1["l"] or 0) <= 500, "more young-animal days in a lactation than expected (63 in December 2026): stop"
+# 1b. A lactation that starts before the animal is 540 days old is not hers. Its days lose the lactation; days that a
+#     rule gave her (not her own sensor) also lose her name. Days on two sensor ids are left as they are (see above).
+rule_day = ~F.coalesce(F.col("JoinMethod"), F.lit("")).startswith("SensorLifeNumber")
+tooyoung = (F.col("_ln").isNotNull() & F.col("_birth").isNotNull() & F.col("LactationStart").isNotNull()
+            & (F.datediff("LactationStart", "_birth") < 540) & F.col("_twoIds").isNull())
+cur = cur.withColumn("_c1b", F.coalesce(tooyoung, F.lit(False)))
+r1b = cur.where("_c1b").agg(F.count("*").alias("d"), F.countDistinct("HerdIdentifier", "_ln").alias("a"),
+                            F.countDistinct("HerdIdentifier", "_ln", "LactationStart").alias("l"),
+                            F.sum((F.col("_c1b") & rule_day & ~F.col("_c1")).cast("int")).alias("r")).first()
+print(f"1b. Days in a lactation that starts before the animal is 540 days old: {r1b['d']:,} on {r1b['a']:,} animals, "
+      f"{r1b['l']:,} lactations; of these days given to her by a rule (she also loses her name): {r1b['r'] or 0:,}")
+assert (r1b["a"] or 0) <= 5, "more animals than expected (1 in December 2026): stop"
+cur = (cur.withColumn("_c1lact", F.col("_c1b") & rule_day & ~F.col("_c1"))     # name removed because of the lactation
+          .withColumn("_c1", F.col("_c1") | (F.col("_c1b") & rule_day)))
 for c in LACT_CTX + DAY_CTX:
     if c in TYPES:
-        cur = cur.withColumn(c, F.when(F.col("_c1"), F.lit(None).cast(TYPES[c])).otherwise(F.col(c)))
+        cur = cur.withColumn(c, F.when(F.col("_c1") | F.col("_c1b"), F.lit(None).cast(TYPES[c])).otherwise(F.col(c)))
+cur = cur.withColumn("_fix", F.when(F.col("_c1b") & ~F.col("_c1"), F.lit("LactationTooYoung")).otherwise(F.col("_fix")))
 cur = (cur.withColumn("BestLifeNumberDigits", F.when(F.col("_c1"), F.lit(None).cast(TYPES["BestLifeNumberDigits"])).otherwise(F.col("BestLifeNumberDigits")))
           .withColumn("HasRefData", F.when(F.col("_c1"), F.lit(False)).otherwise(F.col("HasRefData")))
-          .withColumn("JoinMethod", F.when(F.col("_c1"), F.lit("BeforeSensorAge")).otherwise(F.col("JoinMethod")))
+          .withColumn("JoinMethod", F.when(F.col("_c1lact"), F.lit("LactationBeforeCalvingAge"))
+                                     .when(F.col("_c1"), F.lit("BeforeSensorAge")).otherwise(F.col("JoinMethod")))
           .withColumn("_ln", F.when(F.col("_c1"), F.lit(None).cast("string")).otherwise(F.col("_ln")))
-          .withColumn("_fix", F.when(F.col("_c1"), F.lit("BeforeSensorAge")).otherwise(F.col("_fix")))
-          .drop("_birth", "_c1", "_c1all", "_twoIds"))
+          .withColumn("_fix", F.when(F.col("_c1lact"), F.lit("LactationTooYoung"))
+                               .when(F.col("_c1"), F.lit("BeforeSensorAge")).otherwise(F.col("_fix")))
+          .drop("_birth", "_c1", "_c1all", "_twoIds", "_c1b", "_c1lact"))
 cur = checkpoint(cur, "Step1")
 
 # COMMAND ----------
@@ -338,7 +358,7 @@ nb = (amb.select("HerdIdentifier", "_aid", F.col("EventDay").alias("_day"))
 a = (amb.join(nb.withColumnRenamed("_day", "EventDay"), ["HerdIdentifier", "_aid", "EventDay"], "left")
         .join(cur.select("HerdIdentifier", "_aid", "EventDay", *[F.col(t).alias("_gm_" + t) for t in LSW]), ["HerdIdentifier", "_aid", "EventDay"], "left")
         .toPandas())
-choice, how = [], {"FullDay": 0, "OwnNeighbourDays": 0, "Larger": 0}
+choice, how = [], {"FullDay": 0, "OwnNeighbourDays": 0, "Larger": 0, "Empty": 0}
 for _, r in a.iterrows():
     vals = {t: (list(r[t]) if r[t] is not None else []) for t in LSW}
     mx = max([v for t in LSW for v in vals[t]] or [0])
@@ -346,14 +366,33 @@ for _, r in a.iterrows():
     if (tot is not None and abs(tot - 86400) <= 1800) or mx > 1500:            # recorded in seconds (as 3.33)
         vals = {t: [v / 60 for v in vals[t]] for t in LSW}
     amb_t = [t for t in LSW if len(vals[t]) > 1]
+    vals = {t: [v for v in vals[t] if v <= 1440] if t in amb_t else vals[t] for t in LSW}   # no value above a day
     pick = {}
-    if all(vals[t] for t in LSW):
-        fits = {c for c in itertools.product(*[vals[t] for t in LSW]) if 1380 <= sum(c) <= 1500}
+    if any(t in amb_t and not vals[t] for t in LSW):
+        how["Empty"] += 1                      # every value above a day: stays empty
+    elif all(vals[t] for t in LSW):
+        combos = [c for c in itertools.product(*[vals[t] for t in LSW]) if sum(c) <= 1500]   # never more than a day
+        fits = {c for c in combos if sum(c) >= 1380}
         if len(fits) == 1:
             c = fits.pop()
             pick = {t: c[i] for i, t in enumerate(LSW) if t in amb_t}
             how["FullDay"] += 1
-    if not pick:
+        elif not combos:
+            how["Empty"] += 1                  # every choice is more than a day: stays empty
+        else:
+            def score(c):
+                key = []
+                for i, t in enumerate(LSW):
+                    if t in amb_t:
+                        m = r["_nb_" + t]
+                        key.append(-abs(c[i] - m) if m is not None and not pd.isna(m) else c[i])
+                return tuple(key)
+            c = max(combos, key=score)
+            pick = {t: c[i] for i, t in enumerate(LSW) if t in amb_t}
+            for t in amb_t:
+                m = r["_nb_" + t]
+                how["OwnNeighbourDays" if m is not None and not pd.isna(m) else "Larger"] += 1
+    else:
         for t in amb_t:
             m = r["_nb_" + t]
             if m is not None and not pd.isna(m):
@@ -364,7 +403,8 @@ for _, r in a.iterrows():
         assert r["_gm_" + t] is None or pd.isna(r["_gm_" + t]), "GoldMaster has a value on a day with two device values: stop"
     choice.append((r["HerdIdentifier"], r["_aid"], r["EventDay"], *[pick.get(t) for t in LSW]))
 print(f"5. Cow-days with two device values: {len(choice):,}; decided by a full day: {how['FullDay']:,} days; "
-      f"by the cow's own days before and after: {how['OwnNeighbourDays']:,} values; the larger: {how['Larger']:,} values")
+      f"by the cow's own days before and after: {how['OwnNeighbourDays']:,} values; the larger: {how['Larger']:,} values; "
+      f"left empty (every choice more than a day): {how['Empty']:,} days")
 pick_df = spark.createDataFrame([(h, a_, pd.Timestamp(d).date(), *[None if v is None else float(v) for v in vs]) for h, a_, d, *vs in choice] or [],
                                 "HerdIdentifier string, _aid string, EventDay date, " + ", ".join(f"_p_{t} double" for t in LSW))
 cur = cur.join(pick_df, ["HerdIdentifier", "_aid", "EventDay"], "left")
@@ -374,6 +414,10 @@ for t in LSW:
     cur = cur.withColumn(t, F.when(F.col(t).isNull() & F.col("_p_" + t).isNotNull(), F.col("_p_" + t).cast(TYPES[t])).otherwise(F.col(t)))
 cur = (cur.withColumn("_fix", F.when(f5, F.concat_ws(",", "_fix", F.lit("TwoDeviceValues"))).otherwise(F.col("_fix")))
           .drop(*["_p_" + t for t in LSW]))
+# Check: no corrected day has lying + standing + walking above a day
+over = cur.where(F.col("_fix").contains("TwoDeviceValues") & (F.col(LSW[0]) + F.col(LSW[1]) + F.col(LSW[2]) > 1500)).count()
+print(f"   corrected days with lying + standing + walking above 1,500 min: {over}")
+assert over == 0, "a corrected day adds up to more than a day: stop"
 
 # COMMAND ----------
 
@@ -430,8 +474,12 @@ whole = w.rowsBetween(W.unboundedPreceding, W.unboundedFollowing)
 rel = (g.select("HerdIdentifier", "CowID", "EventDay", F.row_number().over(w).alias("_rank"),
                 *[F.first(c, ignorenulls=True).over(whole).cast("string").alias(c) for c in OUT])
         .where("_rank = 1").drop("_rank"))
+tooy = (upd.where("_fix LIKE '%LactationTooYoung%'").select("HerdIdentifier", cowid(upd).alias("CowID"), "EventDay").distinct()
+           .withColumn("_lactfree", F.lit(True)))
 mp = (moves.select("HerdIdentifier", F.col("_old"), F.col("_new").alias("CowID"), "EventDay").distinct()
            .join(rel, ["HerdIdentifier", "CowID", "EventDay"])
+           .join(tooy, ["HerdIdentifier", "CowID", "EventDay"], "left")
+           .withColumn("_lactfree", F.coalesce(F.col("_lactfree"), F.lit(False)).cast("string"))
            .withColumn("EventDay", F.col("EventDay").cast("string")).toPandas().fillna(""))
 print(f"Release cow-days to change: {len(mp):,} (identity changes: {int((mp['_old'] != mp['CowID']).sum()):,})")
 
@@ -446,7 +494,7 @@ lact_new = (gl.select("HerdIdentifier", "CowID", "LactationStart", "EventDay",
 lact_new = lact_new.select("HerdIdentifier", "CowID", F.col("LactationStart").cast("string").alias("LactationStart"),
                            *[F.col("_" + c).cast("string").alias(c) for c in LACT_FILE_COLS if c in COLS and c not in ("HerdIdentifier", "CowID", "LactationStart")])
 lost = la_file.where("LactationSource IN ('ClinicalCohort', 'HerdCalendar')").join(lact_new, ["HerdIdentifier", "CowID", "LactationStart"], "left_anti")
-young_ids = upd.where("_fix LIKE '%BeforeSensorAge%'").select("HerdIdentifier", F.col("AnimalIdentifier").alias("_a"), "EventDay") \
+young_ids = upd.where("_fix LIKE '%BeforeSensorAge%' OR _fix LIKE '%LactationTooYoung%'").select("HerdIdentifier", F.col("AnimalIdentifier").alias("_a"), "EventDay") \
                .join(gm0.select("HerdIdentifier", F.col("AnimalIdentifier").alias("_a"), "EventDay", cowid(gm0).alias("CowID")), ["HerdIdentifier", "_a", "EventDay"]) \
                .select("HerdIdentifier", "CowID").distinct()
 bad_lost = lost.join(young_ids, ["HerdIdentifier", "CowID"], "left_anti").count()
@@ -494,7 +542,7 @@ def patch(path, keycols, mapping, must_all, write, append_rows=None, delete_keys
             upd_ = mapping.get(key)
             if upd_:
                 seen.add(key)
-                moved = "CowID" in upd_ and upd_["CowID"] != key[keycols.index("CowID")]
+                moved = ("CowID" in upd_ and upd_["CowID"] != key[keycols.index("CowID")]) or str(upd_.get("_lactfree", "")).lower() == "true"
                 for c, v in upd_.items():
                     if c not in hdr:
                         continue
@@ -539,10 +587,11 @@ for write in ((False,) if DRY_RUN else (False, True)):
     print("Writing:" if write else "Checking (nothing written yet):")
     for farm in farms:
         m = mp[mp["HerdIdentifier"] == farm]
-        day = {(r["HerdIdentifier"], r["_old"], r["EventDay"]): {**{c: r[c] for c in OUT}, "CowID": r["CowID"]} for _, r in m.iterrows()}
+        day = {(r["HerdIdentifier"], r["_old"], r["EventDay"]): {**{c: r[c] for c in OUT}, "CowID": r["CowID"], "_lactfree": r["_lactfree"]}
+               for _, r in m.iterrows()}
         patch(f"{G}/SOS24h/{farm}/CowDay.csv", ["HerdIdentifier", "CowID", "EventDay"], day, True, write)
         patch(f"{G}/SOS2h/{farm}/Cow2h.csv", ["HerdIdentifier", "CowID", "EventDay"],
-              {k: {c: v[c] for c in COW2H} for k, v in day.items()}, False, write)
+              {k: {**{c: v[c] for c in COW2H}, "_lactfree": v["_lactfree"]} for k, v in day.items()}, False, write)
         idm = {k: {"CowID": v["CowID"]} for k, v in day.items() if v["CowID"] != k[1]}
         for ds in ("SOS24h", "SOS2h"):
             if idm:
