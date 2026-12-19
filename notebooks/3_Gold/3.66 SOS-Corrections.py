@@ -9,9 +9,10 @@
 # MAGIC    sensor from 240 days); below that the data is that of the animal that had the cow number before.
 # MAGIC 2. **EarlyDryoff**: a dry-off fewer than 100 days after calving does not end a lactation (clinical-cohort
 # MAGIC    lactations; 3.38 does this for herd-calendar lactations).
-# MAGIC 3. **ConflictingCalving**: a herd-calendar calving 4 to 250 days before a clinical-cohort calving of the same cow
+# MAGIC 3. **ConflictingCalving**: a herd-calendar calving 100 to 250 days before a clinical-cohort calving of the same cow
 # MAGIC    starts a lactation (up to the cohort calving) only if the sensor data shows a calving on that day: rumination on
-# MAGIC    the day and the next at most 85% of the days 3 to 7 before.
+# MAGIC    the day and the next at most 85% of the days 3 to 7 before. Closer than 100 days it is the same calving recorded
+# MAGIC    on another date (Farm C's calendar is often 4 days earlier than the study), not a second calving.
 # MAGIC 4. **CowNumberLactation**: a herd-calendar calving whose cow is not known (no life number, no cow found by the cow
 # MAGIC    number) starts a lactation for the days without a life number on that cow number.
 # MAGIC 5. **TwoDeviceValues**: on days with two different device values for lying, standing or walking, the value is the
@@ -200,7 +201,7 @@ coh = (lw.where("LifeNumberDigits IS NOT NULL AND LactationStart IS NOT NULL")
 rc = (re_.where("EventType = 'Calving' AND CowID IS NOT NULL AND coalesce(SameDayDuplicate, 'false') != 'true'")
          .select("HerdIdentifier", F.col("CowID").alias("_ln"), F.to_date("EventDay").alias("_C"),
                  F.col("FarmLactationNumber").cast("int").alias("_cyc")).distinct())
-conf = (rc.join(coh, ["HerdIdentifier", "_ln"]).where(F.datediff("_S", "_C").between(4, 250))
+conf = (rc.join(coh, ["HerdIdentifier", "_ln"]).where(F.datediff("_S", "_C").between(100, 250))
           .join(starts.withColumnRenamed("_ns", "_x"), ["HerdIdentifier", "_ln"], "left")
           .groupBy("HerdIdentifier", "_ln", "_C", "_S", "_cyc", "_cohParity")
           .agg(F.sum((F.abs(F.datediff("_x", "_C")) <= 3).cast("int")).alias("_has")).where("coalesce(_has, 0) = 0").drop("_has"))
@@ -222,12 +223,12 @@ conf = (conf.join(signature(conf, "_C", "RatioAtCalendarDate"), ["HerdIdentifier
             .withColumn("_E", F.coalesce("_d1", F.date_sub("_S", 22)))
             .withColumn("_Src", F.when(F.col("_d1").isNotNull(), F.lit("DryoffEvent")).otherwise(F.lit("Estimated")))
             .withColumn("_P", F.coalesce("_cyc", F.col("_cohParity") - 1)).cache())
-print("3. Herd-calendar calvings 4 to 250 days before a clinical-cohort calving of the same cow:")
+print("3. Herd-calendar calvings 100 to 250 days before a clinical-cohort calving of the same cow:")
 display(conf.select("HerdIdentifier", F.col("_C").alias("CalendarCalving"), F.col("_S").alias("CohortCalving"),
                     "RatioAtCalendarDate", "RatioAtCohortDate", F.col("_use").alias("CalvingSignatureAtCalendarDate"))
             .orderBy("HerdIdentifier", "CalendarCalving"))
-assert conf.count() <= 20, "more conflicting calvings than expected (4 in December 2026): stop"
-use3 = conf.where("_use")
+assert conf.count() <= 10, "more conflicting calvings than expected (6 in December 2026): stop"
+use3 = conf.where("_use AND _E > _C")
 fill3 = (cur.where("_ln IS NOT NULL AND LactationStart IS NULL").select(*K, "_ln").join(use3, ["HerdIdentifier", "_ln"])
             .where(F.col("EventDay").between(F.date_sub("_C", 21), F.col("_E")))
             .withColumn("_r", F.row_number().over(W.partitionBy(*K).orderBy(F.abs(F.datediff("EventDay", "_C")))))
