@@ -9,7 +9,7 @@
 # MAGIC
 # MAGIC On these cow-days the leg sensor's values are left empty and its window counts set to 0, in CowDay (SOS24h), Cow2h
 # MAGIC (SOS2h) and GoldMaster; their lying bouts are removed from LyingBout (both datasets). The neck sensor's values stay.
-# MAGIC Where the leg sensor did move (leg activity 100 or more; 46 cow-days, mostly on Farm H) only its posture was wrong:
+# MAGIC Where the leg sensor was on a moving cow (leg activity 1,000 or more, mostly on Farm H) only its posture was wrong:
 # MAGIC there lying, standing, walking and the lying bouts are emptied, and the leg activity values are kept.
 # MAGIC Run after 3.67; in a full run of the pipeline, after 3.67 and before the cluster restart (see 3.9).
 # MAGIC
@@ -56,8 +56,9 @@ still = n_("DailyLegActivity").isNotNull() & (n_("DailyLegActivity") < 100)
 bad = (cd.where(leg_full & (impossible | still))
          .select("HerdIdentifier", "CowID", "EventDay",
                  F.when(impossible, "LyingPlusEatingOverADay").otherwise("SensorDidNotMove").alias("Reason"),
-                 # moved = a leg activity value of 100 or more; no value = no sign that it moved
-                 (~(n_("DailyLegActivity").isNotNull() & (n_("DailyLegActivity") >= 100))).alias("_still"),
+                 # on a moving cow = leg activity of 1,000 or more (a normal day: about 3,400; a down cow: about 950);
+                 # below that, or no value, the sensor was not on a moving cow and all its values go
+                 (~(n_("DailyLegActivity").isNotNull() & (n_("DailyLegActivity") >= 1000))).alias("_still"),
                  n_("DailyLyingMin15").alias("Lying"), n_("DailyEatingMin15").alias("Eating"), n_("DailyLegActivity").alias("LegActivity"))
          .cache())
 n = bad.count()
@@ -85,8 +86,10 @@ moved = (gm.withColumn("CowID", F.coalesce("BestLifeNumberDigits", "AnimalIdenti
            .join(bad.where("NOT _still").select("HerdIdentifier", "CowID", F.col("EventDay").alias("_d")), ["HerdIdentifier", "CowID", "_d"])
            .select(*K).distinct().cache())
 keys_all = keys.join(moved, K, "left_anti").cache()
-print(f"   of these, the sensor moved (posture emptied, leg activity kept): {moved.count():,} rows; "
+print(f"   of these, on a moving cow (posture emptied, leg activity kept): {moved.count():,} GoldMaster rows; "
       f"cow-days: {bad.where('NOT _still').count():,}")
+bad.where("NOT _still").groupBy("HerdIdentifier").agg(F.count("*").alias("CowDaysKeepingLegActivity"),
+     F.min("LegActivity").alias("MinLegActivity"), F.expr("percentile(LegActivity, 0.5)").alias("MedianLegActivity")).orderBy("HerdIdentifier").show()
 
 targets, keep_activity = {}, set()
 for r in bad.select("HerdIdentifier", "CowID", "EventDay", "_still").collect():
