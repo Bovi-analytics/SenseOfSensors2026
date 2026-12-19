@@ -33,6 +33,7 @@ STEPS_A = [
     "3.64 SOS-GoldExportReproEvents",            # ReproEvent (3.66 reads it)
     ("3.66 SOS-Corrections", {"DryRun": "No", "ReusePart1": "No"}),   # corrections to GoldMaster and the release files
     ("3.67 SOS-DeviceSummaryLimits", {"DryRun": "No"}),               # device summaries longer than the day
+    ("3.68 SOS-LegSensorNotOnCow", {"DryRun": "No"}),                 # leg sensor that was not on the cow
 ]
 STEPS_B = [                                      # after a cluster restart
     "3.40 SOS-GoldLayer10DailyMilkYield",        # milk recording, with the corrected identities
