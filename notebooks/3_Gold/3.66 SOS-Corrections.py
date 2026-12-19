@@ -22,6 +22,9 @@
 # MAGIC **Part 1** writes the corrections into GoldMaster (in a full run of the pipeline: after 3.38, before 3.40).
 # MAGIC **Part 2** writes them into the release files that 3.5 has already written, so that 3.5 need not run again; in a
 # MAGIC full run 3.5 writes them itself and Part 2 finds nothing to change. Then run 3.40, 3.6 and 3.64.
+# MAGIC
+# MAGIC **DryRun = Yes** (the default) computes and checks everything, prints every count, and writes nothing to
+# MAGIC GoldMaster or the release files (only its own work tables in `_work`). Run it with **No** only after the dry run.
 
 # COMMAND ----------
 
@@ -56,6 +59,13 @@ if "read_delta" not in globals():       # on Databricks; a test sets these itsel
         return spark.read.option("header", True).csv(f"{G}/{ds}/*/{name}.csv")
     def save_delta(df, p):
         df.write.format("delta").mode("overwrite").option("overwriteSchema", "true").save(p)
+
+try:
+    dbutils.widgets.dropdown("DryRun", "Yes", ["Yes", "No"])
+    DRY_RUN = dbutils.widgets.get("DryRun") == "Yes"
+except NameError:
+    DRY_RUN = globals().get("DRY_RUN", True)
+print("DRY RUN: nothing is written to GoldMaster or the release files" if DRY_RUN else "WRITING the corrections")
 
 V_BEFORE = gm_version()
 gm0 = read_delta(GM_PATH, V_BEFORE)
@@ -378,10 +388,15 @@ upd = read_delta(f"{G}/_work/CorrectionsUpdates")
 print("Corrected GoldMaster rows, per correction:")
 upd.select(F.explode(F.split("_fix", ",")).alias("Correction")).groupBy("Correction").count().orderBy("Correction").show(truncate=False)
 assert upd.groupBy(*K).count().where("count > 1").count() == 0, "a GoldMaster row corrected twice: stop"
-gm_merge(upd.select(*COLS))
-gm1 = read_delta(GM_PATH)
+if DRY_RUN:
+    gm1 = gm0.join(upd.select(*K), K, "left_anti").unionByName(upd.select(*COLS))     # GoldMaster as it would be
+    print("DRY RUN: GoldMaster not written")
+else:
+    gm_merge(upd.select(*COLS))
+    gm1 = read_delta(GM_PATH)
+    print(f"GoldMaster written (version {gm_version()}). To undo: restoreToVersion({V_BEFORE}).")
 assert gm1.count() == gm0.count(), "GoldMaster row count changed: stop"
-print(f"GoldMaster written (version {gm_version()}); rows {gm1.count():,} (unchanged). To undo: RESTORE to version {V_BEFORE}.")
+print(f"GoldMaster rows: {gm1.count():,} (unchanged)")
 
 # COMMAND ----------
 
@@ -520,7 +535,7 @@ def patch(path, keycols, mapping, must_all, write, append_rows=None, delete_keys
 
 farms = sorted(set(mp["HerdIdentifier"]) | set(added_pd["HerdIdentifier"]) | set(changed_pd["HerdIdentifier"]) | set(lost_pd["HerdIdentifier"]))
 COW2H = ["CowID", "Parity", "LactationStart", "DaysInMilk", "DayRelCalving", "LactationPhase"]
-for write in (False, True):
+for write in ((False,) if DRY_RUN else (False, True)):
     print("Writing:" if write else "Checking (nothing written yet):")
     for farm in farms:
         m = mp[mp["HerdIdentifier"] == farm]
@@ -537,4 +552,5 @@ for write in (False, True):
             rows_add = [r.to_dict() for _, r in added_pd[added_pd["HerdIdentifier"] == farm].iterrows()]
             dels = {(r["HerdIdentifier"], r["CowID"], r["LactationStart"]) for _, r in lost_pd[lost_pd["HerdIdentifier"] == farm].iterrows()}
             patch(f"{G}/{ds}/{farm}/Lactation.csv", ["HerdIdentifier", "CowID", "LactationStart"], lm, True, write, rows_add, dels)
-print("Done. Next: restart the cluster, then run 3.40, 3.6 and 3.64, then the check cell.")
+print("DRY RUN finished: every check passed, nothing written." if DRY_RUN else
+      "Done. Next: restart the cluster, then run 3.40, 3.6 and 3.64, then the check cell.")
