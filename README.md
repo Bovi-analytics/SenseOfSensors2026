@@ -505,6 +505,9 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   second where the first had no reading, so 320 cow-days on Farms A, B and D had eating or lying minutes but 0 windows. 3.69 gives each
   2-hour bin the count of the sensor whose minutes it carries, and corrects Eating15minWindows and Lying15minWindows
   in CowDay by the same difference. DuplicateReadings15min on these days still counts the first sensor only.
+- BHBA on Farm F is about twice that of the other farms (median 1.8 against about 1.0 mmol/L), so most of its
+  measured lactations meet the subclinical ketosis threshold. Values as recorded in the source; interpret with care, and
+  do not compare ketosis rates on Farm F with the other farms.
 - From January 2019 a fixed group of neck sensors on Farms C, D, F and G sent 0 for eating, rumination and inactive
   time in every 15-minute window of the day (55,932 sensor-days, 39,766 of them on Farm D). These days are released with
   empty neck values; the leg values of the same days are kept.
