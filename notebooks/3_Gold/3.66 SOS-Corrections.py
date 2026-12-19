@@ -31,9 +31,9 @@
 # MAGIC    closest to the cow's own values of the 3 days before and after; if there are none, the larger. A choice may never
 # MAGIC    make the three more than a day (1,500 min) or one of them more than 1,440 min; if every choice would, it stays empty.
 # MAGIC
-# MAGIC **Part 1** writes the corrections into GoldMaster (in a full run of the pipeline: after 3.38, before 3.40).
-# MAGIC **Part 2** writes them into the release files that 3.5 has already written, so that 3.5 need not run again; in a
-# MAGIC full run 3.5 writes them itself and Part 2 finds nothing to change. Then run 3.40, 3.6, 3.63 and 3.64.
+# MAGIC **Part 1** writes the corrections into GoldMaster. **Part 2** writes them into the release files that 3.5 has
+# MAGIC written, so that 3.5 need not run again. It reads ReproEvent and the 2-hour bins of 3.5, so in a full run of the
+# MAGIC pipeline it runs after 3.64 (see 3.9); then 3.67, a cluster restart, and 3.40, 3.6, 3.63 and 3.64 again.
 # MAGIC
 # MAGIC **DryRun = Yes** (the default) computes and checks everything, prints every count, and writes nothing to
 # MAGIC GoldMaster or the release files (only its own work tables in `_work`). Run it with **No** only after the dry run.

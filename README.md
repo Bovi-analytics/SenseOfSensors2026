@@ -35,9 +35,9 @@ Two datasets are exported from the gold layer, each with one folder per farm (`F
 | **SOS24h** | one row per cow per day | `CowDay.csv`, `Lactation.csv`, `FarmClimateDay.csv`, `FarmClimateHour.csv`, `ReproEvent.csv`, `LyingBout.csv`, `ClinicalEvent.csv` |
 | **SOS2h** | one row per cow per day per 2-hour bin (12 per day) | `Cow2h.csv`, `Lactation.csv`, `FarmClimate2h.csv`, `FarmClimateHour.csv`, `ReproEvent.csv`, `LyingBout.csv`, `ClinicalEvent.csv` |
 
-A third dataset, **SOSReadings**, holds every sensor reading as recorded in silver (one row per reading, about
-1.2 billion rows, Parquet, one folder per farm partitioned by `ObservationType`). SOS24h and SOS2h are sums of
-these readings; all three use the same `CowID` and day boundaries (UTC).
+A third dataset, **SOSReadings**, with every sensor reading as recorded in silver (one row per reading, about
+1.2 billion rows, Parquet, one folder per farm partitioned by `ObservationType`), is planned for a later release.
+SOS24h and SOS2h are sums of these readings; all three use the same `CowID` and day boundaries (UTC).
 
 SOS24h also has `MilkDay.csv` for the farms with milk recording: one row per cow per day (days 0–105 of each
 lactation) with daily milk yield and, where measured, fat and protein. It links to `CowDay` on `CowID` + `EventDay`.
@@ -340,11 +340,15 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 3.61, 3.62    Add FarmClimateHour and LyingBout files (after 3.5)
 3.63          Add ClinicalEvent files (after 3.5)
 3.64          Add ReproEvent files to SOS24h and SOS2h (after 3.6)
+3.66          Corrections to GoldMaster and the release files (after 3.64; DryRun = Yes first)
+3.67          Device summaries longer than the day left empty (after 3.66); then restart the cluster and
+              run 3.40, 3.6, 3.63 and 3.64 again
 3.7           Release documentation: licence, known limitations, data dictionary (after every export)
 3.65          Plausibility, completeness and pre-push checks (after 3.7, which completes the data dictionary)
-3.8           SOSReadings, every sensor reading (several hours; after 3.65), then 3.65 again
-3.9           Runs 3.36, 3.34, 3.37, 3.39, 3.38, 3.40, 3.5, 3.6, 3.61 to 3.64, 3.7 and 3.65 in this order
-              (after 3.33 and 3.21; the 3.33 repair cell recalculates only the device's daily values)
+3.8           SOSReadings, every sensor reading (planned for a later release; several hours; after 3.65)
+3.9           Part A runs 3.36, 3.34, 3.37, 3.39, 3.38, 3.40, 3.5, 3.6, 3.61 to 3.64, 3.66 and 3.67; after a
+              cluster restart Part B runs 3.40, 3.6, 3.63, 3.64, 3.7 and 3.65 (after 3.33 and 3.21; the 3.33
+              repair cell recalculates only the device's daily values)
 4.1, 4.2      Herd and cow portraits
 4.3           Project page (docs/index.html)
 ```
@@ -456,7 +460,7 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 - Lactation: all reference columns except identifiers and free text (week 4 and week 8 examinations, sampling and
   scoring dates, calving time, farm-alert dates and types, MPR ketosis checks), 34 columns more.
 - CowDay: eating, ruminating and inactive bouts per day (number, mean length, mean time between bouts).
-- New dataset SOSReadings with every sensor reading.
+- SOSReadings, with every sensor reading, is prepared for a later release (3.8).
 - Device daily summary columns (lying-bout lengths, stand-ups, daily summaries) were almost empty in v1.0 and v1.1
   because of an error in how the daily value was picked; they are now filled.
 - bovidaeta: duplicate calving events removed (one calving per cow per day).
@@ -467,9 +471,26 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   with a record that was itself left out (which had pushed out real calvings), and the later one is kept when the cow
   was dried off between them (3.38).
 - Days before an animal's birth recorded in the herd calendar carry no life number (JoinMethod BeforeRecordedBirth);
-  nearly all were empty placeholder days, 13 held another animal's data (3.38).
+  nearly all were empty placeholder days; 357 days on 5 animals held another animal's data (3.38).
 - ReproEvent reads the Lactation and CowDay files as text and checks that it reads every row; reading them with
   guessed column types had linked the events of three corrected cows to their old lactations (3.64).
+- Identities given by a rule were checked against the milk records and the clinical-cohort data (3.66). Where a milk
+  record on the cow number that day names another cow, where that cow was milked on the number before and after
+  (within 90 days), or, for days a rule gave to the next cow before her first calving, where the clinical-cohort data
+  has another cow lactating on that number, the day goes to that cow with her lactation (JoinMethod MilkRecord,
+  MilkRecordsBeforeAndAfter, ReferenceData; 20,104 cow-days). Milk records agree with the clinical-cohort data on
+  1,167 of 1,186 such days. About 55,000 next-cow days have no record either way and keep the rule's cow.
+- Animals younger than 240 days wear no sensor: days a rule gave them carry no life number (BeforeSensorAge, 2,143
+  days). A lactation that starts before the animal is 540 days old is not hers (LactationBeforeCalvingAge; 2
+  lactations removed). Their days, and every herd-calendar calving without a known cow, carry a lactation under the
+  cow number (LactationSource HerdCalendarCowNumber; 9,190 cow-days, 61 lactations) (3.66).
+- A dry-off fewer than 100 days after calving no longer ends a lactation (387 cow-days). A herd-calendar calving 100
+  to 250 days before a cohort calving of the same cow starts a lactation only with a calving in the rumination data;
+  none of the six has one (3.66).
+- Lying, standing or walking recorded twice with different values on one cow-day (2,917 cow-days, previously empty):
+  the value that makes the three a full day, otherwise the one closest to the cow's own days before and after,
+  otherwise the larger; never more than a day. 11 cow-days whose three summaries add up to more than the day (up to
+  1,832 min) are left empty; on the autumn clock-change weekend the device day has 25 hours and is kept (3.66, 3.67).
 
 **v1.0 (1 December 2026)** — first release.
 
