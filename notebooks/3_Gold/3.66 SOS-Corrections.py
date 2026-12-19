@@ -117,7 +117,15 @@ births = births.join(births.join(calv_ln, ["HerdIdentifier", "_ln"]).where(F.col
                            .select("HerdIdentifier", "_ln").distinct(), ["HerdIdentifier", "_ln"], "left_anti")
 young = (F.col("_ln").isNotNull() & F.col("_birth").isNotNull() & ~F.coalesce(F.col("JoinMethod"), F.lit("")).startswith("SensorLifeNumber")
          & F.datediff("EventDay", "_birth").between(0, AGE_LIMIT - 1))
-cur = cur.join(births, ["HerdIdentifier", "_ln"], "left").withColumn("_c1", F.coalesce(young, F.lit(False)))
+# Days on which the animal's life number is on two sensor ids are one merged row in the release (3.5); splitting
+# such a row needs 3.5 itself, so these days are left as they are (they carry TwoSensorIdsSameDay in CowDay).
+_two = (cur.where("_ln IS NOT NULL").groupBy("HerdIdentifier", "_ln", "EventDay").count()
+           .where("count > 1").select("HerdIdentifier", "_ln", "EventDay", F.lit(True).alias("_twoIds")))
+cur = (cur.join(births, ["HerdIdentifier", "_ln"], "left").join(_two, ["HerdIdentifier", "_ln", "EventDay"], "left")
+          .withColumn("_c1all", F.coalesce(young, F.lit(False)))
+          .withColumn("_c1", F.col("_c1all") & F.col("_twoIds").isNull()))
+print(f"   left as they are, because that day the animal's life number is on two sensor ids: "
+      f"{cur.where('_c1all AND NOT _c1').count():,} days")
 r1 = cur.where("_c1").agg(F.count("*").alias("d"), F.countDistinct("HerdIdentifier", "_ln").alias("a"),
                           F.sum(F.col("LactationStart").isNotNull().cast("int")).alias("l")).first()
 print(f"1. Rule-assigned days of animals younger than {AGE_LIMIT} days: {r1['d']:,} on {r1['a']:,} animals; "
@@ -134,7 +142,7 @@ cur = (cur.withColumn("BestLifeNumberDigits", F.when(F.col("_c1"), F.lit(None).c
           .withColumn("JoinMethod", F.when(F.col("_c1"), F.lit("BeforeSensorAge")).otherwise(F.col("JoinMethod")))
           .withColumn("_ln", F.when(F.col("_c1"), F.lit(None).cast("string")).otherwise(F.col("_ln")))
           .withColumn("_fix", F.when(F.col("_c1"), F.lit("BeforeSensorAge")).otherwise(F.col("_fix")))
-          .drop("_birth", "_c1"))
+          .drop("_birth", "_c1", "_c1all", "_twoIds"))
 cur = checkpoint(cur, "Step1")
 
 # COMMAND ----------
