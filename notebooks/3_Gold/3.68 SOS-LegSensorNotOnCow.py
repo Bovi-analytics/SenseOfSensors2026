@@ -56,7 +56,8 @@ still = n_("DailyLegActivity").isNotNull() & (n_("DailyLegActivity") < 100)
 bad = (cd.where(leg_full & (impossible | still))
          .select("HerdIdentifier", "CowID", "EventDay",
                  F.when(impossible, "LyingPlusEatingOverADay").otherwise("SensorDidNotMove").alias("Reason"),
-                 F.coalesce(still, F.lit(True)).alias("_still"),
+                 # moved = a leg activity value of 100 or more; no value = no sign that it moved
+                 (~(n_("DailyLegActivity").isNotNull() & (n_("DailyLegActivity") >= 100))).alias("_still"),
                  n_("DailyLyingMin15").alias("Lying"), n_("DailyEatingMin15").alias("Eating"), n_("DailyLegActivity").alias("LegActivity"))
          .cache())
 n = bad.count()
