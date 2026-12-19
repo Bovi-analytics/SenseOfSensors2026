@@ -9,6 +9,8 @@
 # MAGIC
 # MAGIC On these cow-days the leg sensor's values are left empty and its window counts set to 0, in CowDay (SOS24h), Cow2h
 # MAGIC (SOS2h) and GoldMaster; their lying bouts are removed from LyingBout (both datasets). The neck sensor's values stay.
+# MAGIC Where the leg sensor did move (leg activity 100 or more; 46 cow-days, mostly on Farm H) only its posture was wrong:
+# MAGIC there lying, standing, walking and the lying bouts are emptied, and the leg activity values are kept.
 # MAGIC Run after 3.67; in a full run of the pipeline, after 3.67 and before the cluster restart (see 3.9).
 # MAGIC
 # MAGIC **DryRun = Yes** (the default) prints the counts and writes nothing.
@@ -24,6 +26,7 @@ GM_PATH = f"{G}/GoldMaster"
 K = ["HerdIdentifier", "AnimalIdentifier", "EventDay"]
 LEG = re.compile(r"Lying|Standing|Walking|LegActivity|Standup|PostureReadings")     # leg sensor columns
 COUNT = {"Lying15minWindows", "PostureReadings15min"}                                   # window counts: set to 0
+ACTIVITY = re.compile(r"LegActivity|ActivityReadings")      # kept where the sensor moved (only its posture was wrong)
 if "read_delta" not in globals():       # on Databricks; a test sets these itself
     from delta.tables import DeltaTable
     def read_delta(p):
@@ -53,6 +56,7 @@ still = n_("DailyLegActivity").isNotNull() & (n_("DailyLegActivity") < 100)
 bad = (cd.where(leg_full & (impossible | still))
          .select("HerdIdentifier", "CowID", "EventDay",
                  F.when(impossible, "LyingPlusEatingOverADay").otherwise("SensorDidNotMove").alias("Reason"),
+                 F.coalesce(still, F.lit(True)).alias("_still"),
                  n_("DailyLyingMin15").alias("Lying"), n_("DailyEatingMin15").alias("Eating"), n_("DailyLegActivity").alias("LegActivity"))
          .cache())
 n = bad.count()
@@ -74,10 +78,20 @@ keys = (gm.withColumn("CowID", F.coalesce("BestLifeNumberDigits", "AnimalIdentif
           .select(*K).distinct().cache())
 print(f"GoldMaster rows to clear: {keys.count():,}; leg columns: {GM_LEG}")
 sets = {c: (F.lit(0).cast(TYPES[c]) if c in COUNT else F.lit(None).cast(TYPES[c])) for c in GM_LEG}
+sets_posture = {c: v for c, v in sets.items() if not ACTIVITY.search(c)}       # the sensor moved: keep its activity
+moved = (gm.withColumn("CowID", F.coalesce("BestLifeNumberDigits", "AnimalIdentifier").cast("string"))
+           .withColumn("_d", F.col("EventDay").cast("string"))
+           .join(bad.where("NOT _still").select("HerdIdentifier", "CowID", F.col("EventDay").alias("_d")), ["HerdIdentifier", "CowID", "_d"])
+           .select(*K).distinct().cache())
+keys_all = keys.join(moved, K, "left_anti").cache()
+print(f"   of these, the sensor moved (posture emptied, leg activity kept): {moved.count():,} rows; "
+      f"cow-days: {bad.where('NOT _still').count():,}")
 
-targets = {}
-for r in bad.select("HerdIdentifier", "CowID", "EventDay").collect():
+targets, keep_activity = {}, set()
+for r in bad.select("HerdIdentifier", "CowID", "EventDay", "_still").collect():
     targets.setdefault(r["HerdIdentifier"], set()).add((r["CowID"], r["EventDay"]))
+    if not r["_still"]:
+        keep_activity.add((r["CowID"], r["EventDay"]))
 
 def patch(path, ks, write, delete=False, must_all=True):
     """CowDay/Cow2h: the leg cells of the matching rows emptied (counts 0); LyingBout: the matching rows removed.
@@ -88,6 +102,7 @@ def patch(path, ks, write, delete=False, must_all=True):
         header = fh.readline(); hdr = header.rstrip("\n").split(",")
         ci, di = hdr.index("CowID"), hdr.index("EventDay")
         li = [i for i, c in enumerate(hdr) if LEG.search(c)]
+        li_posture = [i for i in li if not ACTIVITY.search(hdr[i])]
         if out:
             out.write(header)
         for line in fh:
@@ -97,7 +112,7 @@ def patch(path, ks, write, delete=False, must_all=True):
                 if delete:
                     removed += 1
                     continue
-                for i in li:
+                for i in (li_posture if (f[ci], f[di]) in keep_activity else li):
                     f[i] = "0" if hdr[i] in COUNT else ""
                 nl = ",".join(f) + "\n"; changed += nl != line; line = nl
             if out:
@@ -124,6 +139,7 @@ for write in ((False,) if DRY_RUN else (False, True)):
             if os.path.exists(f"{G}/{ds}/{farm}/LyingBout.csv"):
                 patch(f"{G}/{ds}/{farm}/LyingBout.csv", ks, write, delete=True, must_all=False)
     if write:
-        gm_clear(keys, sets)
+        gm_clear(keys_all, sets)
+        gm_clear(moved, sets_posture)
         print("GoldMaster written.")
 print("DRY RUN finished: nothing written." if DRY_RUN else "Done. Restart the cluster, then run 3.7, 3.65 and the final check.")
