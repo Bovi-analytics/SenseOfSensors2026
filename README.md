@@ -1,4 +1,4 @@
-# SenseOfSensors — Data Pipeline
+# SenseOfSensors data pipeline
 
 **Institutions:** Utrecht University · Cornell University  
 **Domain:** Precision dairy farming analytics  
@@ -74,7 +74,7 @@ The data files are not stored in this repository. They are released in two place
 | Where | What | Status |
 |---|---|---|
 | **bovidaeta** (Bovi-Analytics open data format) | SOS24h as `bovidaeta_catalog.senseofsensors_gold_sos24h`; SOS2h as `bovidaeta_catalog.senseofsensors_gold_sos2h` | Published (December 2026) — contact Bovi-Analytics for access |
-| **Frontiers in Animal Science** (FAIR² Data Article) | SOS24h with a peer-reviewed data article and DOI | In preparation — DOI added here on publication |
+| **Frontiers in Animal Science** (FAIR² Data Article) | SOS24h with a peer-reviewed data article and DOI | In preparation; the DOI is added here on publication |
 
 **Notes on the bovidaeta version**
 - Daily farm climate (THI, temperature, humidity, heat-stress hours) is not yet included: the format has no
@@ -130,16 +130,16 @@ notebooks/
 │
 ├── 3_Gold/
 │   ├── 3.1  SOS-GoldLayerInitialAnalysis.py            Checks across the silver datasets
-│   ├── 3.21 SOS-GoldLayer1LactationWindow.ipynb        Gold 1 — LactationWindows (all non-identifying reference columns)
-│   ├── 3.22 SOS-GoldLayer2AnimalIdentityBridge.py      Gold 2 — AnimalIdentityBridge
-│   ├── 3.33 SOS-GoldLayer3DailyBehaviorSummary.ipynb   Gold 3 — DailyBehaviourSummary
-│   ├── 3.34 SOS-GoldLayer4DailyAnimalIdentity.ipynb       Gold 4 — DailyAnimalIdentity
-│   ├── 3.35 SOS-GoldLayer5DailyTHISummary.ipynb          Gold 5 — DailyTHISummary
-│   ├── 3.36 SOS-GoldLayer6ClinicalFlags.ipynb          Gold 6 — ClinicalFlags
-│   ├── 3.37 SOS-GoldLayer7ReproductiveTimeline.ipynb   Gold 7 — ReproductiveTimeline
-│   ├── 3.38 SOS-GoldLayer8GoldMaster.ipynb             Gold 8 — GoldMaster
+│   ├── 3.21 SOS-GoldLayer1LactationWindow.ipynb        Gold 1: LactationWindows (all non-identifying reference columns)
+│   ├── 3.22 SOS-GoldLayer2AnimalIdentityBridge.py      Gold 2: AnimalIdentityBridge
+│   ├── 3.33 SOS-GoldLayer3DailyBehaviorSummary.ipynb   Gold 3: DailyBehaviourSummary
+│   ├── 3.34 SOS-GoldLayer4DailyAnimalIdentity.ipynb       Gold 4: DailyAnimalIdentity
+│   ├── 3.35 SOS-GoldLayer5DailyTHISummary.ipynb          Gold 5: DailyTHISummary
+│   ├── 3.36 SOS-GoldLayer6ClinicalFlags.ipynb          Gold 6: ClinicalFlags
+│   ├── 3.37 SOS-GoldLayer7ReproductiveTimeline.ipynb   Gold 7: ReproductiveTimeline
+│   ├── 3.38 SOS-GoldLayer8GoldMaster.ipynb             Gold 8: GoldMaster
 │   ├── 3.39 SOS-GoldLayer9Migration.ipynb               Copy gold tables to the gold volume
-│   ├── 3.40 SOS-GoldLayer10DailyMilkYield.py           Gold 10 — DailyMilkYield
+│   ├── 3.40 SOS-GoldLayer10DailyMilkYield.py           Gold 10: DailyMilkYield
 │   ├── 3.41 SOS-GoldLayer9Validation1.py               Replicates published findings as a validation
 │   ├── 3.5  SOS-GoldExportDatasets.ipynb               Builds the released SOS24h and SOS2h datasets
 │   ├── 3.6  SOS-GoldExportMilk.py                      Adds MilkDay files to SOS24h (no full rebuild)
@@ -181,13 +181,13 @@ into a Databricks workspace, or open them as plain Python to read them.
 
 ### Medallion layers
 
-**Bronze** — Raw data, read-only. Never modified. Always available as the source of truth.
+**Bronze**: Raw data, read-only. Never modified. Always available as the source of truth.
 
-**Silver** — Cleaned, standardised, typed and anonymised. Every row is kept where possible; problems become
+**Silver**: Cleaned, standardised, typed and anonymised. Every row is kept where possible; problems become
 warnings in a `Warnings` array column, and rows are dropped only when clearly corrupt (e.g. dates before 2000).
 No data is silently discarded.
 
-**Gold** — Analysis-ready joins, aggregations and derived research variables, saved as Delta tables and
+**Gold**: Analysis-ready joins, aggregations and derived research variables, saved as Delta tables and
 exported as the SOS24h and SOS2h datasets.
 
 ---
@@ -208,10 +208,10 @@ Clinical and management data collected at calving for each cow-lactation record.
 **Column groups:** Identity, DryPeriod, Calving, Calcium, Ketosis (BHBA), ReproWeek4, ReproWeek8, Attention (1–4), MPR
 
 **Key cleaning decisions:**
-- `CalvingDurationHr` — decimal hours; values with clock-time patterns above 6 h flagged `SuspectedClockTime` but kept
-- `BcsStartDryPeriod` — values above 5 capped at 5.0 (farm scale is 1–5)
-- `CycleWeek8` — free-text pregnancy phrases moved to `ClinicalObservationsOverflow`; numeric part kept
-- `IndividualAttention1–4` — free text; converted in gold by the rules of 3.36 (flags per lactation, dated events)
+- `CalvingDurationHr`: decimal hours; values with clock-time patterns above 6 h flagged `SuspectedClockTime` but kept
+- `BcsStartDryPeriod`: values above 5 capped at 5.0 (farm scale is 1–5)
+- `CycleWeek8`: free-text pregnancy phrases moved to `ClinicalObservationsOverflow`; numeric part kept
+- `IndividualAttention1–4`: free text; converted in gold by the rules of 3.36 (flags per lactation, dated events)
 - Non-numeric values in typed columns are moved to `ClinicalObservationsOverflow` as `"SourceColumn:value; …"`
 
 ### 2. TemperatureHumidityIndex (THI)
@@ -332,9 +332,9 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 3.33 – 3.37   Gold 3–7 (3.33 is heavy, several hours; 3.36 after 3.21; 3.34 in full after 3.21 and 3.33,
               reusing the saved sensor evidence unless RebuildEvidence = Yes)
 3.39          Copy gold tables to the gold volume (before 3.38, which reads them from the volume)
-3.38          Gold 8 — GoldMaster
+3.38          Gold 8: GoldMaster
 3.41          Validation against published findings
-3.40          Gold 10 — DailyMilkYield (after GoldMaster; re-run after every 3.38)
+3.40          Gold 10: DailyMilkYield (after GoldMaster; re-run after every 3.38)
 3.5           Export SOS24h and SOS2h
 3.6           Add MilkDay files to SOS24h (re-run after every 3.5)
 3.61, 3.62    Add FarmClimateHour and LyingBout files (after 3.5)
@@ -497,7 +497,7 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   left empty, the leg window counts set to 0 and the lying bouts removed. Long lying by sick or down cows, whose leg
   sensor still moves, is kept (3.68).
 
-**v1.0 (1 December 2026)** — first release.
+**v1.0 (1 December 2026)**: first release.
 
 ---
 
@@ -524,5 +524,5 @@ The SenseOfSensors dataset was made available for open science with the agreemen
 
 ## Contact
 
-Bovi-analytics — SenseOfSensors research project, Cornell University.
+Bovi-analytics, SenseOfSensors research project, Cornell University.
 Please open a GitHub issue for questions about the code or data.
