@@ -79,6 +79,7 @@ except NameError:
     DRY_RUN = globals().get("DRY_RUN", True)
 print("DRY RUN: nothing is written to GoldMaster or the release files" if DRY_RUN else "WRITING the corrections")
 
+spark.conf.set("spark.sql.autoBroadcastJoinThreshold", -1)   # large joins: no broadcast (it ran out of memory, December 2026)
 V_BEFORE = gm_version()
 gm0 = read_delta(GM_PATH, V_BEFORE)
 TYPES = dict(gm0.dtypes)
@@ -91,6 +92,14 @@ LACT_FILE_COLS = release_csv("SOS24h", "Lactation").columns
 LCOLS = [c for c in LACT_FILE_COLS if c in COLS and c not in K]          # lactation-level columns of GoldMaster
 CD_HDR = release_csv("SOS24h", "CowDay").columns
 COMP = F.coalesce(F.col("Lying15minWindows"), F.lit(0)) + F.coalesce(F.col("Eating15minWindows"), F.lit(0))   # 3.5's rank
+ID_CTX = set(["CowID", "HerdIdentifier", "EventDay", "HasRefData", "JoinMethod", "CowNumberReused", "IdentityConflict",
+              "TwoSensorIdsSameDay", "DayRelCalving"] + LACT_CTX + DAY_CTX)
+data_cols = [c for c in CD_HDR if c in COLS and c not in ID_CTX]          # the readings of a cow-day in CowDay
+def nonempty(c):
+    return F.col(c).isNotNull() & (F.coalesce(F.col(c).cast("double"), F.lit(1.0)) != 0)
+bins = read_delta(f"{G}/_work/Bins2hPerSensorId")
+bval = [c for c in bins.columns if c not in K + ["BinStartHour"]]
+bins_read = bins.where(" OR ".join(f"({c} IS NOT NULL AND {c} != 0)" for c in bval)).select(*K).distinct().withColumn("_bne", F.lit(True))
 
 def dg(c):
     d = F.regexp_replace(c, r"\D", "")
@@ -244,7 +253,17 @@ rc6 = (cand.where(F.col("JoinMethod").isin(NEXT_RULES) & ~names_her)
            .groupBy("HerdIdentifier", "_aid", "EventDay").agg(F.collect_set("_xr").alias("_xrs"), F.min(F.datediff("EventDay", "_rs")).alias("_dim"))
            .where("size(_xrs) = 1 AND _dim <= 305").select("HerdIdentifier", "_aid", "EventDay", F.col("_xrs")[0].alias("_xc")))
 named = cur.where("_ln IS NOT NULL").select("HerdIdentifier", F.col("_ln").alias("_x"), "EventDay").distinct().withColumn("_xthere", F.lit(True))
-wit = (cand.select(*K, "_aid", "_ln", "_nln", "_xa", "_losea")
+# her life number on two sensor ids that day (one release row): the day can move only if the sensor id 3.5 did not put
+# first has no reading, so that the release row simply follows the sensor id that has the readings
+_ne_any = F.lit(False)
+for c in data_cols:
+    _ne_any = _ne_any | nonempty(c)
+two_ok = (cur.where("_ln IS NOT NULL").select(*K, "_ln", COMP.alias("_cmp"), _ne_any.alias("_gne")).join(bins_read, K, "left")
+             .withColumn("_empty", ~F.col("_gne") & F.col("_bne").isNull())
+             .withColumn("_rk", F.row_number().over(W.partitionBy("HerdIdentifier", "_ln", "EventDay").orderBy(F.desc("_cmp"), "AnimalIdentifier")))
+             .groupBy("HerdIdentifier", "_ln", "EventDay")
+             .agg(F.max(F.when(F.col("_rk") == 2, F.col("_empty").cast("int"))).alias("_secondEmpty"), F.count("*").alias("_g")))
+wit = (cand.select(*K, "_aid", "_ln", "_nln", "_xa", "_losea").join(two_ok, ["HerdIdentifier", "_ln", "EventDay"], "left")
            .join(br, ["HerdIdentifier", "_aid", "EventDay"], "left").join(rc6, ["HerdIdentifier", "_aid", "EventDay"], "left")
            .withColumn("_x", F.coalesce("_xa", "_xb", "_xc"))
            .withColumn("_src", F.when(F.col("_xa").isNotNull() | F.col("_losea"), "MilkRecord")
@@ -252,7 +271,9 @@ wit = (cand.select(*K, "_aid", "_ln", "_nln", "_xa", "_losea")
            .where("_src IS NOT NULL")
            .join(named, ["HerdIdentifier", "_x", "EventDay"], "left")
            .withColumn("_tn", F.count("*").over(W.partitionBy("HerdIdentifier", "_x", "EventDay")))
-           .withColumn("Action", F.when(F.col("_nln") > 1, "KeptHerLifeNumberOnTwoSensorIdsThatDay")
+           .withColumn("_wg", F.count("*").over(W.partitionBy("HerdIdentifier", "_ln", "EventDay")))
+           .withColumn("Action", F.when((F.col("_nln") > 1) & ((F.col("_g") != 2) | (F.col("_wg") > 1)), "KeptHerLifeNumberOnThreeSensorIdsOrBothNamed")
+                                  .when((F.col("_nln") > 1) & (F.coalesce(F.col("_secondEmpty"), F.lit(0)) == 0), "KeptTwoSensorIdsBothWithReadings")
                                   .when(F.col("_losea"), "NameRemovedMilkNamesTwoOtherCows")
                                   .when(F.col("_xthere") & (F.col("_src") == "MilkRecord"), "NameRemovedMilkCowElsewhere")
                                   .when(F.col("_xthere"), "KeptWitnessCowElsewhere")
@@ -559,8 +580,9 @@ print("Corrected GoldMaster rows, per correction:")
 upd.select(F.explode(F.split("_fix", ",")).alias("Correction")).groupBy("Correction").count().orderBy("Correction").show(truncate=False)
 assert upd.groupBy(*K).count().where("count > 1").count() == 0, "a GoldMaster row corrected twice: stop"
 if DRY_RUN:
-    gm1 = gm0.join(upd.select(*K), K, "left_anti").unionByName(upd.select(*COLS))     # GoldMaster as it would be
-    print("DRY RUN: GoldMaster not written")
+    save_delta(gm0.join(upd.select(*K), K, "left_anti").unionByName(upd.select(*COLS)), f"{G}/_work/CorrectionsGoldMasterDryRun")
+    gm1 = read_delta(f"{G}/_work/CorrectionsGoldMasterDryRun")                       # GoldMaster as it would be
+    print("DRY RUN: GoldMaster not written (the corrected copy is in _work/CorrectionsGoldMasterDryRun)")
 else:
     gm_merge(upd.select(*COLS))
     gm1 = read_delta(GM_PATH)
@@ -597,15 +619,8 @@ carrier = members.where("_rk0 = 1").select("HerdIdentifier", "_old", "EventDay",
 gone = (members.join(carrier.select("HerdIdentifier", "_old", "EventDay", F.col("_new").alias("_cnew")), ["HerdIdentifier", "_old", "EventDay"])
                .where("_new != _cnew").select(*K).cache())
 n_gone = gone.count()
-ID_CTX = set(["CowID", "HerdIdentifier", "EventDay", "HasRefData", "JoinMethod", "CowNumberReused", "IdentityConflict",
-              "TwoSensorIdsSameDay", "DayRelCalving"] + LACT_CTX + DAY_CTX)
-data_cols = [c for c in CD_HDR if c in COLS and c not in ID_CTX]
-def nonempty(c):
-    return F.col(c).isNotNull() & (F.coalesce(F.col(c).cast("double"), F.lit(1.0)) != 0)
 ne = gm1.join(gone, K).select(*[F.sum(nonempty(c).cast("int")).alias(c) for c in data_cols]).first().asDict() if data_cols else {}
 ne = {c: v for c, v in ne.items() if v}
-bins = read_delta(f"{G}/_work/Bins2hPerSensorId")
-bval = [c for c in bins.columns if c not in K + ["BinStartHour"]]
 ne_b = bins.join(gone, K).where(" OR ".join(f"({c} IS NOT NULL AND {c} != 0)" for c in bval)).count()
 print(f"Sensor-day rows of a two-sensor release row that leave it: {n_gone:,}; with a reading in GoldMaster: {ne or 'none'}; "
       f"with a reading in the 2-hour bins: {ne_b:,}")
