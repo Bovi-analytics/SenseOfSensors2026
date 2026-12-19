@@ -494,9 +494,12 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   1,832 min) are left empty; on the autumn clock-change weekend the device day has 25 hours and is kept (3.66, 3.67).
 - Leg sensor not on the cow: on complete days where lying and eating add up to more than 25 hours (a cow eats
   standing), or lying exceeds 20 hours with leg activity below 100 (a sensor that did not move), the leg values are
-  left empty, the leg window counts set to 0 and the lying bouts removed; where the sensor did move (46 cow-days),
-  only its posture was wrong and its leg activity is kept. Long lying by sick or down cows, whose leg sensor still
+  left empty, the leg window counts set to 0 and the lying bouts removed; where the sensor was on a moving cow (leg
+  activity 1,000 or more; 105 cow-days), the posture contradicted the activity and the eating time and is emptied, and the
+  leg activity is kept. Long lying by sick or down cows, whose leg sensor still
   moves, is kept (3.68: 1,591 cow-days).
+- On 149 cow-days lying (leg sensor) and eating (neck sensor) together exceed the day by 1 to 3 hours: one of the
+  two sensors over-read. Both values are released as recorded (select with DailyLyingMin15 + DailyEatingMin15 > 1,500).
 
 **v1.0 (1 December 2026)**: first release.
 
