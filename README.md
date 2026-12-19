@@ -73,7 +73,7 @@ The data files are not stored in this repository. They are released in two place
 
 | Where | What | Status |
 |---|---|---|
-| **bovidaeta** (Bovi-Analytics open data format) | SOS24h as `bovidaeta_catalog.senseofsensors_gold_sos24h`; SOS2h as `bovidaeta_catalog.senseofsensors_gold_sos2h` | Published (December 2026) — contact Bovi-Analytics for access |
+| **bovidaeta** (Bovi-Analytics open data format) | SOS24h as `bovidaeta_catalog.senseofsensors_gold_sos24h`; SOS2h as `bovidaeta_catalog.senseofsensors_gold_sos2h` | Published (December 2026); contact Bovi-Analytics for access |
 | **Frontiers in Animal Science** (FAIR² Data Article) | SOS24h with a peer-reviewed data article and DOI | In preparation; the DOI is added here on publication |
 
 **Notes on the bovidaeta version**
