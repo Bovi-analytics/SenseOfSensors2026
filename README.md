@@ -502,11 +502,11 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 - On 149 cow-days lying (leg sensor) and eating (neck sensor) together exceed the day by 1 to 3 hours: one of the
   two sensors over-read. Both values are released as recorded (select with DailyLyingMin15 + DailyEatingMin15 > 1,500).
 - On days when one cow had two sensor ids, 3.5 took the window counts from the first sensor and the minutes from the
-  second where the first had no reading, so some days had eating or lying minutes but 0 windows. 3.69 gives each
+  second where the first had no reading, so 320 cow-days on Farms A, B and D had eating or lying minutes but 0 windows. 3.69 gives each
   2-hour bin the count of the sensor whose minutes it carries, and corrects Eating15minWindows and Lying15minWindows
   in CowDay by the same difference. DuplicateReadings15min on these days still counts the first sensor only.
 - From January 2019 a fixed group of neck sensors on Farms C, D, F and G sent 0 for eating, rumination and inactive
-  time in every 15-minute window of the day (about 56,000 sensor-days, most on Farm D). These days are released with
+  time in every 15-minute window of the day (55,932 sensor-days, 39,766 of them on Farm D). These days are released with
   empty neck values; the leg values of the same days are kept.
 
 **v1.0 (1 December 2026)**: first release.
