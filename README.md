@@ -377,8 +377,8 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 - **Placeholder animal:** one farm uses a placeholder animal record with parity 9999; it is kept with a null
   life number and excluded from animal-level analysis.
 - **Daily device values:** about 0.1–0.2% of cow-days have two different values of the same daily device summary
-  at the same time; these days are left empty. Until v1.2 these columns were wrongly almost empty (the value of another
-  observation type was taken); v1.2 corrects this.
+  at the same time; these days are left empty. Until v1.1 these columns were wrongly almost empty (the value of another
+  observation type was taken); v1.1 corrects this.
 - **Split 2-hour neck records:** on many farm-days in 2016–2019 (farms B–H) each 2-hour neck window is stored as two
   records with the same time that together make up the window; the daily 2-hour totals equal the 15-minute totals.
 - **Climate:** outdoor climate comes from a nearby weather station; Farms A and E, and Farms B and H, share a station
@@ -390,7 +390,7 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 ---
 ## Version history
 
-**v1.1 (17 December 2026)**
+**v1.1 (19 December 2026)**
 - Lying bouts: now the number of bouts per day (previously the first recorded value of the day).
 - Leg activity and lying bouts are exempt from the 3-SD outlier filter, which had removed real high values.
 - Calving interval: the next calving is the first calving more than 250 days after the lactation start, with no
@@ -400,7 +400,7 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 - New file ReproEvent with every event of the herd calendar for all cows, including births, custom events and
   the archiving time.
 - New files LyingBout (every lying bout) and FarmClimateHour (every hourly climate reading).
-- Farm notes and alerts: read in full and converted by new rules. In v1.0 and v1.1 the flags came from a 94-term
+- Farm notes and alerts: read in full and converted by new rules. In v1.0 the flags came from a 94-term
   list: the routine week-1/2 metritis and ketosis visit entries were counted as metritis (505 lactations; now only
   metritis that was found, graded or treated counts) and ketosis, dead calves as dead cows, and spelling variants, medicines and calving
   details were missed. New columns cover treatments, calving details, calf sex, weight and presentation, afterbirth
@@ -461,7 +461,7 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   scoring dates, calving time, farm-alert dates and types, MPR ketosis checks), 34 columns more.
 - CowDay: eating, ruminating and inactive bouts per day (number, mean length, mean time between bouts).
 - SOSReadings, with every sensor reading, is prepared for a later release (3.8).
-- Device daily summary columns (lying-bout lengths, stand-ups, daily summaries) were almost empty in v1.0 and v1.1
+- Device daily summary columns (lying-bout lengths, stand-ups, daily summaries) were almost empty in v1.0
   because of an error in how the daily value was picked; they are now filled.
 - bovidaeta: duplicate calving events removed (one calving per cow per day).
 - Herd-calendar calvings and dry-offs recorded without a life number (about 200 calvings, mostly Farms F and H) now
