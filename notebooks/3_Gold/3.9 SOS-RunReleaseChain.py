@@ -35,6 +35,7 @@ STEPS_A = [
     ("3.67 SOS-DeviceSummaryLimits", {"DryRun": "No"}),               # device summaries longer than the day
     ("3.68 SOS-LegSensorNotOnCow", {"DryRun": "No"}),                 # leg sensor that was not on the cow
     ("3.69 SOS-WindowCounts", {"DryRun": "No"}),                      # window counts on two-sensor days
+    ("3.693 SOS-DeviceSummaryDay", {"DryRun": "No"}),                 # the leg sensor's daily summaries on the local day
     ("3.695 SOS-ImpossibleValues", {"DryRun": "No"}),                 # values that cannot be right
 ]
 STEPS_B = [                                      # after a cluster restart

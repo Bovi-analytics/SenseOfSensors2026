@@ -344,7 +344,8 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
 3.67          Device summaries longer than the day left empty (after 3.66)
 3.68          Leg values left empty on days the leg sensor was not on the cow (after 3.67)
 3.69          Window counts on two-sensor days taken from the sensor that gave the minutes (after 3.68)
-3.695         Values that cannot be right left empty (after 3.69; DryRun = Yes first); then restart
+3.693         The leg sensor's own daily summaries on the farm's local day (after 3.69; DryRun = Yes first)
+3.695         Values that cannot be right left empty (after 3.693; DryRun = Yes first); then restart
               the cluster and run 3.40, 3.6, 3.63 and 3.64 again
 3.7           Release documentation: licence, known limitations, data dictionary (after every export)
 3.65          Plausibility, completeness and pre-push checks (after 3.7, which completes the data dictionary)
@@ -516,6 +517,10 @@ MidLactation (61–150), LateLactation (151–305), Extended (> 305).
   day, bouts and times between bouts longer than 24 hours that the days before do not confirm, and neck sensors that were
   not on the cow. 539 barn climate readings of failing loggers (Farms B and G) are emptied too. No row is removed and an
   empty value means no reading, not zero. Unusual values that can be real (sick cows, cows in heat) are kept.
+- The leg sensor's own daily summaries (LyingSummary, StandingSummary, WalkingSummary, LegActivitySummary, StandupCount)
+  are stamped at local midnight, 22:00 or 23:00 UTC of the evening before. 3.33 took the UTC date, one day too early; 3.693
+  puts them on the local day. GoldMaster keeps the UTC label. The neck sensor's daily values and the lying-bout summaries
+  are stamped at 00:00 UTC and were right.
 - Lying time, leg activity and lying bouts exist from 31 July 2016 to 3 November 2020 only. Before and after that the
   source holds standing and walking but no lying (about 148,000 cow-days, all farms).
 - BHBA on Farm F is about twice that of the other farms (median 1.8 against about 1.0 mmol/L), so most of its

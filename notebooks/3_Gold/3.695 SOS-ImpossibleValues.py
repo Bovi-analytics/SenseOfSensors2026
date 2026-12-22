@@ -22,7 +22,7 @@
 # MAGIC    are kept: sick and dying cows look like that.
 # MAGIC
 # MAGIC Kept on purpose: leg activity up to 35,000 (cows walking 6 hours or more), ruminating above 1,000 min, 100 to 200
-# MAGIC stand-ups, high BHBA. Changes only the release files; bronze, silver and GoldMaster stay as they are. Run after 3.69,
+# MAGIC stand-ups, high BHBA. Changes only the release files; bronze, silver and GoldMaster stay as they are. Run after 3.693,
 # MAGIC then restart the cluster and run 3.7 and 3.65. **DryRun = Yes** (the default) prints the changes and writes nothing.
 
 # COMMAND ----------
@@ -227,15 +227,16 @@ RULE = {
  "stand-ups above 200": c("StandupCount") > 200,
  "stand-ups 0 while two or more lying bouts are counted": (c("StandupCount") == 0) & (c("NrLyingBouts") >= 2),
  "leg activity above 50,000": F.greatest(nn0("DailyLegActivity"), nn0("LegActivitySummary")) > 50000,
- "leg activity 0 for the whole day": nn0("Lying15minWindows").isin(0, 96) & (F.greatest(nn0("DailyLegActivity"), nn0("LegActivitySummary")) == 0)
-                                     & F.coalesce("DailyLegActivity", "LegActivitySummary").isNotNull(),
+ "leg activity 0 for the whole day (15-minute readings)": nn0("Lying15minWindows").isin(0, 96) & (c("DailyLegActivity") == 0),
+ "leg activity 0 for the whole day (device summary)": nn0("Lying15minWindows").isin(0, 96) & (c("LegActivitySummary") == 0),
  "standing and walking 0 all day, no lying reading": c("DailyLyingMin15").isNull() & (nn0("DailyStandingMin15") + nn0("DailyWalkingMin15") == 0)
                                      & F.coalesce("DailyStandingMin15", "DailyWalkingMin15").isNotNull(),
  "device standing and walking 0, no lying value": c("LyingSummary").isNull() & (nn0("StandingSummary") + nn0("WalkingSummary") == 0)
                                      & F.coalesce("StandingSummary", "WalkingSummary").isNotNull(),
 }
 CELLS = {"stand-ups above 200": ["StandupCount"], "stand-ups 0 while two or more lying bouts are counted": ["StandupCount"],
-         "leg activity above 50,000": ["DailyLegActivity", "LegActivitySummary"], "leg activity 0 for the whole day": ["DailyLegActivity", "LegActivitySummary"],
+         "leg activity above 50,000": ["DailyLegActivity", "LegActivitySummary"], "leg activity 0 for the whole day (15-minute readings)": ["DailyLegActivity"],
+         "leg activity 0 for the whole day (device summary)": ["LegActivitySummary"],
          "standing and walking 0 all day, no lying reading": ["DailyStandingMin15", "DailyWalkingMin15"],
          "device standing and walking 0, no lying value": ["StandingSummary", "WalkingSummary"]}
 edit = defaultdict(set)                                # (farm, cow, day): columns of CowDay to empty
